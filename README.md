@@ -3,7 +3,7 @@
 One SQLite database that combines nine years of Annual Survey of Industries unit-level data
 (blocks A–J) with the categorical code lists, using a single harmonised set of keys and codes.
 
-**Web explorer:** `https://<your-github-username>.github.io/<repo-name>/`: build a query with filters
+**Web explorer: <https://harsh54pro.github.io/asi-explorer/>**: build a query with filters
 (years, states, industry, unit status, block-specific items), see what it returns, and download a CSV.
 Everything runs in the browser, so no server or install is needed.
 
