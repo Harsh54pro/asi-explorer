@@ -938,7 +938,7 @@ GROUP BY 1 ORDER BY 1;`],
        ROUND(SUM(multiplier * gva) / 1e7) AS gva_crore,
        ROUND(SUM(multiplier * persons_engaged)) AS persons_engaged
 FROM factory f JOIN dim_state s USING (state_code)
-WHERE year_id = 2024 AND status_code = 1 AND section_code = 'C'
+WHERE year_id = 2024 AND status_code = 1 AND f.section_code = 'C'
 GROUP BY 1 ORDER BY 2 DESC LIMIT 10;`],
   ['Employment trend in selected industries', `SELECT division_code, d.division_desc, y.fiscal_year,
        ROUND(SUM(multiplier * persons_engaged)) AS persons_engaged
@@ -950,7 +950,7 @@ GROUP BY ALL ORDER BY 1, 3;`],
   ['Labour productivity by industry, 2023-24', `SELECT division_code, d.division_desc,
        ROUND(SUM(multiplier * gva) / NULLIF(SUM(multiplier * persons_engaged), 0)) AS gva_per_person_rs
 FROM factory f JOIN dim_nic_division d USING (division_code)
-WHERE year_id = 2024 AND status_code = 1 AND section_code = 'C'
+WHERE year_id = 2024 AND status_code = 1 AND f.section_code = 'C'
 GROUP BY ALL ORDER BY 3 DESC;`],
   ['Female share of direct workers by state, 2023-24', `SELECT s.state_name,
        ROUND(100 * SUM(multiplier * female_workers) / NULLIF(SUM(multiplier * workers), 0), 1) AS female_pct
@@ -968,7 +968,7 @@ GROUP BY ALL ORDER BY 3 DESC LIMIT 15;`],
        ROUND(100 * SUM(multiplier * imported_inputs)
              / NULLIF(SUM(multiplier * (COALESCE(imported_inputs,0) + COALESCE(domestic_inputs,0))), 0), 1) AS import_share_pct
 FROM factory f JOIN dim_nic_division d USING (division_code)
-WHERE year_id = 2024 AND status_code = 1 AND section_code = 'C'
+WHERE year_id = 2024 AND status_code = 1 AND f.section_code = 'C'
 GROUP BY ALL ORDER BY 3 DESC;`],
   ['Fixed capital per worker, rural vs urban', `SELECT y.fiscal_year, s.sector_name,
        ROUND(SUM(multiplier * fixed_capital) / NULLIF(SUM(multiplier * workers), 0)) AS fixed_capital_per_worker
