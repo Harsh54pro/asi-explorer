@@ -1,0 +1,5 @@
+# the 1.6 GB SQLite database is too large for GitHub; rebuild it with build_database.py
+*.db
+*.db-journal
+__pycache__/
+.claude/

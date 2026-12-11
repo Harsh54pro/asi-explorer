@@ -1,0 +1,32 @@
+  A  fact_factory                 607,772 rows  (    5s)
+  B  fact_particulars             605,372 rows  (    7s)
+  C  fact_fixed_assets          4,886,812 rows  (   31s)
+  D  fact_working_capital       8,435,565 rows  (   56s)
+  E  fact_employment            4,527,925 rows  (   75s)
+  F  fact_expenses                505,173 rows  (   79s)
+  G  fact_other_receipts          459,234 rows  (   82s)
+  H  fact_domestic_inputs       5,222,932 rows  (  103s)
+  I  fact_imported_inputs         280,911 rows  (  104s)
+  J  fact_products              1,231,591 rows  (  111s)
+creating indexes and views ...
+
+integrity checks
+  foreign-key violations : 0
+  fact_factory             csv rows == db rows : OK
+  fact_particulars         csv rows == db rows : OK
+  fact_fixed_assets        csv rows == db rows : OK
+  fact_working_capital     csv rows == db rows : OK
+  fact_employment          csv rows == db rows : OK
+  fact_expenses            csv rows == db rows : OK
+  fact_other_receipts      csv rows == db rows : OK
+  fact_domestic_inputs     csv rows == db rows : OK
+  fact_imported_inputs     csv rows == db rows : OK
+  fact_products            csv rows == db rows : OK
+  NIC codes zero-padded  : 6,947
+  NIC non-standard codes : ['20120']
+  NIC master typo fixes  : {'20313': '20213'}
+  factory-years recovered by fix : 74
+  added state 37 Ladakh (present in data, missing from State_code.csv)
+
+built E:\Fast_mailing\SRIC\Data\sql_database\asi_relational.db (1.58 GB) in 2.5 min
+exit 0

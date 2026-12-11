@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASI Explorer: Annual Survey of Industries, India 2015-16 to 2023-24</title>
+<meta name="description" content="Query nine years of Annual Survey of Industries unit-level data in the browser and download CSV.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>ASI Explorer</h1>
+    <p>Annual Survey of Industries, India · unit-level data 2015-16 to 2023-24 · <span id="hdr-stats">loading…</span></p>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="builder" aria-selected="true">Query builder</button>
+    <button role="tab" data-tab="sql">SQL console</button>
+    <button role="tab" data-tab="dict">Data dictionary</button>
+    <button role="tab" data-tab="about">About the data</button>
+  </nav>
+</header>
+
+<div id="engine-status" class="engine loading">Starting the query engine (DuckDB in your browser)…</div>
+
+<!-- ============================ QUERY BUILDER ============================ -->
+<main id="tab-builder" class="tab-panel">
+  <section class="builder">
+    <div class="step">
+      <h2><span class="num">1</span> What do you want to fetch?</h2>
+      <div id="dataset-cards" class="cards"></div>
+    </div>
+
+    <div class="step">
+      <h2><span class="num">2</span> Survey years</h2>
+      <div id="year-chips" class="chips"></div>
+      <div class="row-links"><a href="#" data-years="all">all</a> · <a href="#" data-years="none">none</a> · <a href="#" data-years="latest">latest only</a></div>
+    </div>
+
+    <div class="step">
+      <h2><span class="num">3</span> Which factories?</h2>
+      <p class="hint">Leave a filter empty to include everything.</p>
+      <div class="filter-grid">
+        <div class="field"><label>State / UT</label><div id="f-state"></div></div>
+        <div class="field"><label>Unit status</label><div id="f-status"></div>
+          <small>Only “Open” units report production. Closed or non-responding units have mostly empty values.</small></div>
+        <div class="field"><label>Sector</label><div id="f-sector"></div></div>
+        <div class="field"><label>Type of organisation</label><div id="f-org"></div></div>
+        <div class="field"><label>Sampling scheme</label><div id="f-scheme"></div>
+          <small>Census = all large units; Sample = units drawn at random and weighted by the multiplier.</small></div>
+        <div class="field wide"><label>Industry (NIC-2008)</label>
+          <div class="nic-level">
+            <span>Filter at level:</span>
+            <select id="nic-level">
+              <option value="section">Section (A–U)</option>
+              <option value="division" selected>Division (2-digit)</option>
+              <option value="group">Group (3-digit)</option>
+              <option value="class">Class (4-digit)</option>
+              <option value="nic5">Sub-class (5-digit)</option>
+            </select>
+          </div>
+          <div id="f-nic"></div>
+          <small>NIC-2008 is a hierarchy: section › division › group › class › sub-class. For example, 10 = food products, 107 = other food products, 1072 = sugar, 10721 = sugar mills.</small>
+        </div>
+      </div>
+    </div>
+
+    <div class="step" id="step-cat">
+      <h2><span class="num">4</span> <span id="cat-title">Line items</span></h2>
+      <p class="hint" id="cat-hint"></p>
+      <div id="f-cat"></div>
+      <div id="item-box" class="field">
+        <label for="f-item">Item codes (NPCMS 7-digit, optional)</label>
+        <input id="f-item" type="text" placeholder="e.g. 2361002, 1104001: or search a product name below">
+        <div class="npcms-search">
+          <input id="npcms-q" type="search" placeholder="Search NPCMS product names, e.g. cement, yarn, steel">
+          <div id="npcms-results"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="step">
+      <h2><span class="num" id="out-num">5</span> Output shape</h2>
+      <div class="seg" id="mode-seg">
+        <button data-mode="rows" class="on">Unit-level rows<small>one row per factory (or factory × item)</small></button>
+        <button data-mode="agg">Aggregated estimates<small>totals by the groups you choose</small></button>
+      </div>
+      <div id="agg-opts" hidden>
+        <label class="sub">Group by</label>
+        <div id="groupby-chips" class="chips small"></div>
+        <label class="check"><input type="checkbox" id="weighted" checked> Apply sampling weights (multiplier): gives all-India estimates instead of sample sums</label>
+        <div id="agg-warn" class="warn" hidden></div>
+      </div>
+      <label class="check"><input type="checkbox" id="labels" checked> Add readable names next to codes (e.g. <code>state_name</code> next to <code>state_code</code>)</label>
+    </div>
+
+    <div class="step">
+      <h2><span class="num" id="col-num">6</span> <span id="col-title">Columns</span></h2>
+      <p class="hint" id="col-hint">Hover or tap ⓘ to see what a column means.</p>
+      <div class="row-links" id="col-presets"></div>
+      <div id="col-groups"></div>
+    </div>
+  </section>
+
+  <section class="results">
+    <div class="sticky">
+      <div class="summary-card">
+        <h3>You are fetching</h3>
+        <p id="summary" class="summary"></p>
+        <div class="actions">
+          <button id="btn-run" class="primary" disabled>Preview</button>
+          <button id="btn-csv" disabled>Download CSV</button>
+          <button id="btn-codebook" class="ghost">Codebook</button>
+          <button id="btn-share" class="ghost">Copy link</button>
+        </div>
+        <div id="run-status" class="status"></div>
+      </div>
+
+      <div id="kpis" class="kpis"></div>
+
+      <div id="charts-wrap" hidden>
+        <div class="chart-head">
+          <h3>What's in your selection</h3>
+          <label>Measure <select id="chart-metric"></select></label>
+        </div>
+        <div class="charts">
+          <figure><figcaption id="cap-year">By survey year</figcaption><div id="chart-year" class="chart"></div></figure>
+          <figure><figcaption id="cap-state">Top 10 states</figcaption><div id="chart-state" class="chart"></div></figure>
+          <figure><figcaption id="cap-nic">Top 10 industries (NIC division)</figcaption><div id="chart-nic" class="chart"></div></figure>
+        </div>
+      </div>
+
+      <details class="sqlbox">
+        <summary>SQL for this query</summary>
+        <pre id="sql-text"></pre>
+        <button id="btn-copy-sql" class="ghost small">Copy SQL</button>
+        <button id="btn-open-sql" class="ghost small">Open in SQL console</button>
+      </details>
+
+      <div id="preview-wrap" hidden>
+        <h3 id="preview-title">Preview</h3>
+        <div class="table-scroll"><table id="preview"></table></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ============================ SQL CONSOLE ============================ -->
+<main id="tab-sql" class="tab-panel" hidden>
+  <section class="sql-side">
+    <h3>Tables</h3>
+    <p class="hint">Click a table to see its columns. Fact tables are split by year: filter on <code>year_id</code> to read less data.</p>
+    <div id="schema-list"></div>
+    <h3>Examples</h3>
+    <div id="examples"></div>
+  </section>
+  <section class="sql-main">
+    <textarea id="sql-editor" spellcheck="false"></textarea>
+    <div class="actions">
+      <button id="sql-run" class="primary" disabled>Run (Ctrl+Enter)</button>
+      <button id="sql-csv" disabled>Download CSV</button>
+      <span id="sql-status" class="status"></span>
+    </div>
+    <div class="table-scroll"><table id="sql-result"></table></div>
+  </section>
+</main>
+
+<!-- ============================ DICTIONARY ============================ -->
+<main id="tab-dict" class="tab-panel prose" hidden>
+  <input id="dict-q" type="search" placeholder="Search columns and code lists…">
+  <div id="dict"></div>
+</main>
+
+<!-- ============================ ABOUT ============================ -->
+<main id="tab-about" class="tab-panel prose" hidden>
+  <h2>About the data</h2>
+  <p>The <strong>Annual Survey of Industries (ASI)</strong>, run by India's National Statistics Office (MoSPI), is the main source of industrial statistics for the registered manufacturing sector. Each year it collects a detailed return from roughly 65–69 thousand factories. This site combines the unit-level files of nine survey rounds (2015-16 to 2023-24) into one harmonised relational database. The page queries it directly in your browser: nothing is installed and no data leaves your computer.</p>
+
+  <h3>How the survey schedule maps to the datasets</h3>
+  <table class="plain">
+    <thead><tr><th>Block</th><th>Content</th><th>Dataset here</th><th>Grain</th></tr></thead>
+    <tbody>
+      <tr><td>A</td><td>Identification: state, industry, sector, status, multiplier</td><td rowspan="4">Factory-level</td><td rowspan="4">one row per factory-year</td></tr>
+      <tr><td>B</td><td>Particulars: organisation type, ISO, year of initial production…</td></tr>
+      <tr><td>F</td><td>Other expenses: repairs, rent, interest, R&amp;D…</td></tr>
+      <tr><td>G</td><td>Other output and receipts</td></tr>
+      <tr><td>C</td><td>Fixed assets (land, building, machinery…)</td><td>Fixed assets</td><td>factory × asset type</td></tr>
+      <tr><td>D</td><td>Working capital and loans</td><td>Working capital</td><td>factory × item</td></tr>
+      <tr><td>E</td><td>Employment and labour cost</td><td>Employment</td><td>factory × employee category</td></tr>
+      <tr><td>H</td><td>Indigenous inputs consumed</td><td>Domestic inputs</td><td>factory × input line</td></tr>
+      <tr><td>I</td><td>Imported inputs consumed</td><td>Imported inputs</td><td>factory × input line</td></tr>
+      <tr><td>J</td><td>Products and by-products</td><td>Products</td><td>factory × product line</td></tr>
+    </tbody>
+  </table>
+  <p>The factory-level dataset also carries <strong>derived indicators</strong> such as persons engaged, fixed capital, total output, total input and GVA. They are assembled from blocks C, D, E, H, I and J by the same rules as the <code>v_factory_kpi</code> view in the database.</p>
+
+  <h3>Read this before you analyse</h3>
+  <ul>
+    <li><strong>A factory-year is identified by <code>(year_id, dsl)</code>.</strong> <code>year_id</code> is the ending year of the fiscal year (2024 = 2023-24). <code>dsl</code> is a serial number assigned within one year, so it does <em>not</em> follow the same factory across years. The data supports cross-sections and aggregate trends, not a factory panel.</li>
+    <li><strong>Use the multiplier for estimates.</strong> Sample-sector units stand for many factories. Sum <code>multiplier × value</code> (the “Apply sampling weights” option) to get all-India figures; plain sums describe only the sample.</li>
+    <li><strong>Restrict to operational units</strong> (<code>status_code = 1</code>, “Open”) for production statistics. This is the default filter.</li>
+    <li><strong>Line-item blocks contain subtotal rows</strong>, for example “Total fixed assets” or “TOTAL WORKERS”. Adding all categories together double counts. Pick one category, or group by category.</li>
+    <li><strong>Missing is not zero.</strong> Fields not collected in a year are empty. Formal training is collected from 2020-21 and transport costs from 2019-20.</li>
+    <li><strong>Employee categories were harmonised.</strong> The 2023-24 schedule inserted a “children/adolescents” row, so earlier years were recoded to the 2023-24 codes. <code>emp_cat_raw</code> keeps the original code.</li>
+    <li><strong>Money values are in rupees as reported</strong>. Divide by 10<sup>7</sup> for crore.</li>
+    <li><strong>GVA is approximate.</strong> Total output and total input follow ASI concepts in simplified form.</li>
+    <li>F item 5 (<code>raw_material_expenses</code>) occupies the slot the ASI schedule calls “non-operating expenses”. Verify it against the schedule before you use it.</li>
+  </ul>
+
+  <h3>Harmonisation applied</h3>
+  <ul>
+    <li>Single year key across rounds (the source files code years as <code>2016</code>, then <code>17</code>…<code>24</code>).</li>
+    <li>6,947 NIC codes that had lost their leading zero were zero-padded. The raw value is kept in <code>nic5_raw</code>.</li>
+    <li>Built the full NIC-2008 hierarchy (section › division › group › class › sub-class) and fixed a typo in the NIC master (20313 → 20213).</li>
+    <li>Rebuilt the code descriptions for fixed-asset and working-capital rows from the subtotal identities in the data.</li>
+    <li>Added Ladakh (state 37). Harmonised the accounting-year end month.</li>
+    <li>Integrity checks on every build: row counts equal the source CSVs, and there are 0 foreign-key violations.</li>
+  </ul>
+
+  <h3>How this site works</h3>
+  <p>The SQLite database (1.6 GB) is exported to compressed Parquet files, one per table and year. The page runs <a href="https://duckdb.org/docs/api/wasm/overview" target="_blank" rel="noopener">DuckDB-WASM</a>, which fetches only the columns and years a query needs. The SQL shown under each query also runs in the SQL console. With minor changes it runs against the original SQLite database too.</p>
+  <p class="hint" id="about-built"></p>
+</main>
+
+<div id="tooltip" class="tooltip" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
