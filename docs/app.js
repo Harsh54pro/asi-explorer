@@ -310,12 +310,7 @@ async function initEngine() {
   }));
   for (const d of dims) await conn.query(`CREATE TABLE ${d} AS SELECT * FROM read_parquet('${d}.parquet')`);
   try { await conn.query('SET parquet_metadata_cache = true'); } catch { /* older engine: fine without */ }
-  // Fact files start as remote URLs; ensureFiles() swaps in an in-memory copy before a query needs them.
-  for (const t of Object.keys(DATASETS)) {
-    for (const [y] of META.years) await db.registerFileURL(fileName(t, y), `${DATA}${t}/${y}.parquet`, duckdb.DuckDBDataProtocol.HTTP, false);
-    const files = META.years.map(([y]) => `'${fileName(t, y)}'`).join(', ');
-    await conn.query(`CREATE VIEW ${t} AS SELECT * FROM read_parquet([${files}])`);
-  }
+  // Fact tables are created as views by ensureFiles(), once their files are in memory.
 }
 
 // Reading a Parquet file over HTTP means many small sequential range requests (~0.15 s each on
@@ -343,12 +338,17 @@ async function ensureFiles(pairs, report = () => {}) {
     const buf = new Uint8Array(n);
     let o = 0;
     for (const p of parts) { buf.set(p, o); o += p.length; }
-    await db.dropFile(fileName(t, y)).catch(() => {});
     await db.registerFileBuffer(fileName(t, y), buf);
     cached.add(fileName(t, y));
   };
   const queue = [...todo];
   await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => { while (queue.length) await one(queue.shift()); }));
+  // Each fact table is a view over the years downloaded so far. Queries filter on the years they
+  // asked for, and those are always downloaded first, so results are complete.
+  for (const t of new Set(todo.map(([t]) => t))) {
+    const files = META.years.filter(([y]) => cached.has(fileName(t, y))).map(([y]) => `'${fileName(t, y)}'`).join(', ');
+    await conn.query(`CREATE OR REPLACE VIEW ${t} AS SELECT * FROM read_parquet([${files}])`);
+  }
 }
 const neededFiles = () => {
   const tables = S.ds === 'factory' ? ['factory'] : [S.ds, 'factory'];
@@ -987,6 +987,8 @@ async function buildSqlTab() {
   const cols = await q(`SELECT table_name, column_name, data_type FROM information_schema.columns ORDER BY table_name, ordinal_position`);
   const by = {};
   for (const c of cols) (by[c.table_name] ??= []).push(`${c.column_name} <span>${c.data_type.toLowerCase()}</span>`);
+  for (const t of Object.keys(DATASETS))   // fact views exist only after first use, so list them from the dictionary
+    by[t] = (t === 'factory' ? FACTORY_GROUPS.flatMap(g => g.cols) : [ALL_FACTORY_COLS.year_id, ALL_FACTORY_COLS.dsl, ...LINE_GROUPS[t]]).map(c => c.name);
   const order = [...Object.keys(DATASETS), ...Object.keys(by).filter(t => !DATASETS[t]).sort()];
   $('#schema-list').innerHTML = order.filter(t => by[t]).map(t => `<details><summary>${t}${DATASETS[t] ? ` <span class="hint">(${DATASETS[t].title}, ${fmtCompact(Object.values(META.counts[t]).reduce((a, b) => a + b, 0))} rows)</span>` : ''}</summary><div>${by[t].join('<br>')}</div></details>`).join('');
 }

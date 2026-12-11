@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ASI Explorer: Annual Survey of Industries, India 2015-16 to 2023-24</title>
 <meta name="description" content="Query nine years of Annual Survey of Industries unit-level data in the browser and download CSV.">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <header class="top">
@@ -149,7 +149,7 @@
 <main id="tab-sql" class="tab-panel" hidden>
   <section class="sql-side">
     <h3>Tables</h3>
-    <p class="hint">Click a table to see its columns. Fact tables are split by year: filter on <code>year_id</code> to read less data.</p>
+    <p class="hint">Click a table to see its columns. Each fact table is downloaded the first time a query uses it. Filter with <code>year_id = …</code> or <code>year_id IN (…)</code> to download only those years.</p>
     <div id="schema-list"></div>
     <h3>Examples</h3>
     <div id="examples"></div>
@@ -223,6 +223,6 @@
 </main>
 
 <div id="tooltip" class="tooltip" hidden></div>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=3"></script>
 </body>
 </html>
