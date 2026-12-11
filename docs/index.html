@@ -218,7 +218,7 @@
   </ul>
 
   <h3>How this site works</h3>
-  <p>The SQLite database (1.6 GB) is exported to compressed Parquet files, one per table and year. The page runs <a href="https://duckdb.org/docs/api/wasm/overview" target="_blank" rel="noopener">DuckDB-WASM</a>, which fetches only the columns and years a query needs. The SQL shown under each query also runs in the SQL console. With minor changes it runs against the original SQLite database too.</p>
+  <p>The SQLite database (1.6 GB) is exported to compressed Parquet files, one per table and year. The page runs <a href="https://duckdb.org/docs/api/wasm/overview" target="_blank" rel="noopener">DuckDB-WASM</a>. It downloads only the tables and years a query needs, once per session, and queries them in your browser's memory. The SQL shown under each query also runs in the SQL console. With minor changes it runs against the original SQLite database too.</p>
   <p class="hint" id="about-built"></p>
 </main>
 

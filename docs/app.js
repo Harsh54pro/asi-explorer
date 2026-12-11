@@ -302,12 +302,68 @@ async function initEngine() {
     'dim_nic_section', 'dim_nic_division', 'dim_nic_group', 'dim_nic_class', 'dim_nic_subclass',
     'dim_fixed_asset_type', 'dim_working_capital_item', 'dim_employee_category', 'map_employee_category',
     'dim_domestic_input_line', 'dim_imported_input_line', 'dim_product_line', 'dim_npcms_product'];
-  await Promise.all(dims.map(d => db.registerFileURL(`${d}.parquet`, `${DATA}dim/${d}.parquet`, duckdb.DuckDBDataProtocol.HTTP, false)));
+  // Lookup tables are tiny: fetch them whole and load them as tables.
+  await Promise.all(dims.map(async d => {
+    const res = await fetch(`${DATA}dim/${d}.parquet`);
+    if (!res.ok) throw new Error(`HTTP ${res.status} for dim/${d}.parquet`);
+    await db.registerFileBuffer(`${d}.parquet`, new Uint8Array(await res.arrayBuffer()));
+  }));
   for (const d of dims) await conn.query(`CREATE TABLE ${d} AS SELECT * FROM read_parquet('${d}.parquet')`);
+  try { await conn.query('SET parquet_metadata_cache = true'); } catch { /* older engine: fine without */ }
+  // Fact files start as remote URLs; ensureFiles() swaps in an in-memory copy before a query needs them.
   for (const t of Object.keys(DATASETS)) {
-    const files = META.years.map(([y]) => `'${DATA}${t}/${y}.parquet'`).join(', ');
+    for (const [y] of META.years) await db.registerFileURL(fileName(t, y), `${DATA}${t}/${y}.parquet`, duckdb.DuckDBDataProtocol.HTTP, false);
+    const files = META.years.map(([y]) => `'${fileName(t, y)}'`).join(', ');
     await conn.query(`CREATE VIEW ${t} AS SELECT * FROM read_parquet([${files}])`);
   }
+}
+
+// Reading a Parquet file over HTTP means many small sequential range requests (~0.15 s each on
+// GitHub Pages). Downloading the whole file is far faster (7.5 MB in ~0.6 s), so each table-year file
+// a query needs is fetched once per session and queried from memory afterwards.
+const fileName = (t, y) => `${t}_${y}.parquet`;
+const cached = new Set();
+const fmtMB = b => (b / 1e6).toFixed(1) + ' MB';
+async function ensureFiles(pairs, report = () => {}) {
+  const todo = pairs.filter(([t, y]) => !cached.has(fileName(t, y)));
+  if (!todo.length) return;
+  const total = todo.reduce((s, [t, y]) => s + (META.sizes?.[t]?.[y] ?? 0), 0);
+  let got = 0;
+  const one = async ([t, y]) => {
+    const res = await fetch(`${DATA}${t}/${y}.parquet`);
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${t}/${y}.parquet`);
+    const reader = res.body.getReader(), parts = [];
+    let n = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); n += value.length; got += value.length;
+      report(`Downloading the data for this selection: ${fmtMB(got)} of ${fmtMB(total)} (only the first time in this session)…`);
+    }
+    const buf = new Uint8Array(n);
+    let o = 0;
+    for (const p of parts) { buf.set(p, o); o += p.length; }
+    await db.dropFile(fileName(t, y)).catch(() => {});
+    await db.registerFileBuffer(fileName(t, y), buf);
+    cached.add(fileName(t, y));
+  };
+  const queue = [...todo];
+  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => { while (queue.length) await one(queue.shift()); }));
+}
+const neededFiles = () => {
+  const tables = S.ds === 'factory' ? ['factory'] : [S.ds, 'factory'];
+  return tables.flatMap(t => S.years.map(y => [t, y]));
+};
+function filesForSql(sql) {   // SQL console: tables named in the query x years it filters on (else all years)
+  const tables = Object.keys(DATASETS).filter(t => new RegExp(`\\b${t}\\b`, 'i').test(sql));
+  const all = META.years.map(y => y[0]);
+  let years = all;
+  const m = [...sql.matchAll(/year_id\s*(?:=\s*(\d{4})|IN\s*\(([^)]*)\))/gi)];
+  if (m.length && !/year_id\s*(?:<|>|BETWEEN|!=|<>)/i.test(sql)) {
+    const ys = m.flatMap(x => (x[1] ?? x[2]).match(/\d{4}/g) ?? []).map(Number).filter(y => all.includes(y));
+    if (ys.length) years = [...new Set(ys)];
+  }
+  return tables.flatMap(t => years.map(y => [t, y]));
 }
 
 // --------------------------------------------------------------- multi-select widget
@@ -630,6 +686,8 @@ function aggWarning() {
 let lastRun = null, dirty = true;
 function changed() {
   $('#summary').innerHTML = summaryHTML();
+  const pending = S.years.length ? neededFiles().filter(([t, y]) => !cached.has(fileName(t, y))).reduce((a, [t, y]) => a + (META.sizes?.[t]?.[y] ?? 0), 0) : 0;
+  if (pending) $('#summary').innerHTML += ` <span class="hint">The first run downloads about ${fmtMB(pending)}.</span>`;
   $('#sql-text').textContent = S.years.length ? buildSQL() : '';
   const w = aggWarning();
   $('#agg-warn').hidden = !w.length; $('#agg-warn').innerHTML = w.join('<br>');
@@ -647,8 +705,10 @@ async function runPreview() {
   const sql = buildSQL(), { from, where } = baseParts();
   const t0 = performance.now();
   $('#btn-run').disabled = true;
-  setStatus('Running… the first query on a dataset downloads the columns it needs, so it can take a few seconds.');
+  setStatus('Preparing…');
   try {
+    await ensureFiles(neededFiles(), setStatus);
+    setStatus('Running the query…');
     const line = S.ds !== 'factory';
     const [k] = await q(`SELECT COUNT(*) AS n, COUNT(DISTINCT f.year_id * 10000000 + f.dsl) AS fac, SUM(f.multiplier) AS est,
       COUNT(DISTINCT f.year_id) AS yrs, COUNT(DISTINCT f.state_code) AS sts FROM ${from} ${where}`);
@@ -668,6 +728,7 @@ async function runPreview() {
     buildMetricSelect();
     await drawCharts();
     dirty = false;
+    $('#summary').innerHTML = summaryHTML();
     setStatus(`Done in ${((performance.now() - t0) / 1000).toFixed(1)} s.`);
   } catch (e) {
     console.error(e); setStatus('Query failed: ' + e.message, true);
@@ -805,6 +866,7 @@ async function downloadCSV() {
   const sql = buildSQL();
   $('#btn-csv').disabled = true;
   try {
+    await ensureFiles(neededFiles(), setStatus);
     let n = lastRun?.sql === sql ? lastRun.outRows : null;
     if (n == null) { setStatus('Counting rows…'); n = (await q(`SELECT COUNT(*) AS n FROM (${sql})`))[0].n; }
     if (n > 1_500_000 && !confirm(`This CSV will have ${fmtInt(n)} rows and may be several hundred MB. Your browser must hold it in memory. Continue?`)) { setStatus(''); return; }
@@ -936,7 +998,7 @@ function initSqlTab() {
   $('#sql-run').onclick = runSql;
   $('#sql-csv').onclick = async () => {
     const sql = $('#sql-editor').value.trim().replace(/;\s*$/, '');
-    try { await exportCSV(sql, 'asi_query.csv', m => ($('#sql-status').textContent = m)); }
+    try { await ensureFiles(filesForSql(sql), m => ($('#sql-status').textContent = m)); await exportCSV(sql, 'asi_query.csv', m => ($('#sql-status').textContent = m)); }
     catch (e) { $('#sql-status').textContent = 'Export failed: ' + e.message; }
   };
 }
@@ -946,6 +1008,8 @@ async function runSql() {
   const st = $('#sql-status'); st.className = 'status'; st.textContent = 'Running…';
   const t0 = performance.now();
   try {
+    await ensureFiles(filesForSql(sql), m => (st.textContent = m));
+    st.textContent = 'Running…';
     const res = await conn.query(sql);
     const rows = res.toArray().slice(0, 1000).map(r => { const o = r.toJSON(); for (const k in o) o[k] = toNum(o[k]); return o; });
     renderTable($('#sql-result'), rows, false);

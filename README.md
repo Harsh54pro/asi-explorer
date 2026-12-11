@@ -45,8 +45,9 @@ Open the result with DB Browser for SQLite, DBeaver, or `sqlite3 sql_database/as
 
 `docs/` is a static website. GitHub Pages cannot run a database server, so the database is exported to
 compressed Parquet files (one per table and survey year, 346 MB in total, largest file 12 MB). The page
-queries them with [DuckDB-WASM](https://duckdb.org/docs/api/wasm/overview), which reads only the columns
-and years a query needs.
+queries them with [DuckDB-WASM](https://duckdb.org/docs/api/wasm/overview). The first query on a table
+downloads the selected years' files whole (for example 7.5 MB for one year of factory data) and keeps them in
+memory, so later queries on the same data are instant.
 
 ```powershell
 python sql_database/export_web_data.py     # refresh docs/data after rebuilding the database (~2.5 min)

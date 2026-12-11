@@ -181,6 +181,7 @@ def main() -> None:
         "built": time.strftime("%Y-%m-%d"),
         "years": rows("SELECT year_id, fiscal_year FROM dim_year ORDER BY 1"),
         "counts": counts,
+        "sizes": {web: {y: (OUT / web / f"{y}.parquet").stat().st_size for y in years} for web in sources},
         "dims": {
             "state": rows("SELECT state_code, state_name FROM dim_state ORDER BY state_name"),
             "sector": rows("SELECT * FROM dim_sector"),
