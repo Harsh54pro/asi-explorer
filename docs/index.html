@@ -220,6 +220,10 @@
 
   <h3>How this site works</h3>
   <p>The SQLite database (1.6 GB) is exported to compressed Parquet files, one per table and year. The page runs <a href="https://duckdb.org/docs/api/wasm/overview" target="_blank" rel="noopener">DuckDB-WASM</a>. It downloads only the tables and years a query needs, once per session, and queries them in your browser's memory. The SQL shown under each query also runs in the SQL console. With minor changes it runs against the original SQLite database too.</p>
+  <h3>Source, citation and license</h3>
+  <p>Data: <strong>Annual Survey of Industries 2015-16 to 2023-24, unit-level data, National Statistics Office (NSO), Ministry of Statistics and Programme Implementation (MoSPI), Government of India.</strong> MoSPI owns the data, and it remains subject to MoSPI's terms of use. This site is not an official MoSPI product.</p>
+  <p>Please cite the source above. If this explorer helped, you can also cite <em>Ranjan, H. ASI Explorer: harmonised ASI database and interactive explorer, <a href="https://github.com/Harsh54pro/asi-explorer" target="_blank" rel="noopener">github.com/Harsh54pro/asi-explorer</a></em>. Documentation is in the <a href="https://github.com/Harsh54pro/asi-explorer/wiki" target="_blank" rel="noopener">project wiki</a>.</p>
+  <p>The code and documentation are released under the <a href="https://github.com/Harsh54pro/asi-explorer/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>. The license does not cover the ASI data.</p>
   <p class="hint" id="about-built"></p>
 </main>
 

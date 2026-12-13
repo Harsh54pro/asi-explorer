@@ -133,3 +133,26 @@ erDiagram
 * F column `Raw_material_expenses` sits in the slot the ASI schedule calls *non-operating expenses*.
 * H line 24 (item code `9999999`) is labelled as a residual entry.
 * `v_factory_kpi.total_output` / `total_input` follow ASI concepts in simplified form, so GVA is an approximation.
+
+## Data source and terms
+
+The unit-level data comes from the **Annual Survey of Industries (ASI), 2015-16 to 2023-24**,
+conducted by the **National Statistics Office (NSO), Ministry of Statistics and Programme
+Implementation (MoSPI), Government of India**. MoSPI owns the data, and it remains subject to
+MoSPI's terms of use. This project harmonises and republishes it for research and teaching. It is
+not an official MoSPI product, and MoSPI has not reviewed or endorsed it.
+
+When you use the data, cite the source:
+
+> Annual Survey of Industries 2015-16 to 2023-24, unit-level data. National Statistics Office,
+> Ministry of Statistics and Programme Implementation, Government of India.
+
+and, if this database or explorer helped, this project:
+
+> Ranjan, H. *ASI Explorer: harmonised ASI database and interactive explorer.*
+> https://github.com/Harsh54pro/asi-explorer
+
+## License
+
+The code and documentation of this project are released under the [MIT License](LICENSE).
+The license does not cover the ASI data in `docs/data/`, which stays under MoSPI's terms (see above).
