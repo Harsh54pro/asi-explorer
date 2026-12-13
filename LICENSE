@@ -19,16 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
--------------------------------------------------------------------------------
-Scope of this license
-
-This license covers the code and documentation written for this project
-(build_database.py, export_web_data.py, serve_local.py, schema.sql, views.sql,
-queries.sql, the web explorer in docs/ excluding docs/data/, and the
-documentation).
-
-It does NOT cover the Annual Survey of Industries data in docs/data/. That
-data comes from the National Statistics Office (NSO), Ministry of Statistics
-and Programme Implementation (MoSPI), Government of India, and remains subject
-to MoSPI's terms of use. See "Data source and terms" in README.md.
