@@ -27,6 +27,7 @@ Everything runs in the browser, so no server or install is needed.
 | `build_log.txt` | Output of the last build, including the integrity-check results |
 | `export_web_data.py` | Exports the database to Parquet files in `docs/data/` for the web explorer |
 | `docs/` | The web explorer (GitHub Pages site): `index.html`, `app.js`, `style.css`, `data/` |
+| `make_india_map.py` | Builds `docs/data/india_states.json`, the simplified state map, from DataMeet's boundary shapefile |
 | `serve_local.py` | Serves `docs/` on http://localhost:8000 to preview the explorer locally |
 | `ROADMAP.md` | Planned features for economics users (ratios, deflators, India map, Stata export, …) |
 
@@ -151,6 +152,10 @@ and, if this database or explorer helped, this project:
 
 > Ranjan, H. *ASI Explorer: harmonised ASI database and interactive explorer.*
 > https://github.com/Harsh54pro/asi-explorer
+
+The state map in the explorer uses [DataMeet India state boundaries](https://github.com/datameet/maps)
+(`States/Admin2`, CC BY 4.0), simplified by `make_india_map.py`. Borders are as of 2020; the boundaries of
+Jammu & Kashmir and Ladakh follow the Survey of India map.
 
 ## License
 

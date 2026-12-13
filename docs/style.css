@@ -11,6 +11,7 @@
   --series-1: #257de0;
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac;
   --s-other: #8a8a8a; --neg: #ec4647; --baseline: #c2c2c2;
+  --m1: #84b9f3; --m2: #519ced; --m3: #257de0; --m4: #1b64be; --m5: #0f4a96; --m-none: #e4e4e4;
   --grid: #e6e6e6;
   --warn-bg: #fff4dc;
   --warn-fg: #7a4d00;
@@ -33,6 +34,7 @@
     --series-1: #338ced;
     --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b;
     --s-other: #5f5f5f; --neg: #eb6263; --baseline: #474747;
+    --m1: #1757ac; --m2: #2370cd; --m3: #338ced; --m4: #6aabf1; --m5: #9dc8f7; --m-none: #333333;
     --grid: #333333;
     --warn-bg: #3a2c10;
     --warn-fg: #f3c56b;
@@ -325,3 +327,20 @@ table.data tbody tr.in { animation: fadeIn .3s ease both; animation-delay: calc(
 .chart .col.grow-y.neg { transform-origin: center top; }
 .chart .seg-g { animation: fadeUp .4s ease both; animation-delay: calc(var(--i, 0) * 60ms); }
 @media (prefers-reduced-motion: reduce) { .chart .line.draw { stroke-dasharray: none; } }
+
+/* ===================================================================== India map */
+.map-wrap { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 18px; }
+.chart svg.map { flex: none; overflow: visible; }
+.map .region path { stroke: var(--surface-1); stroke-width: .7px; vector-effect: non-scaling-stroke; stroke-linejoin: round; transition: filter .15s; }
+.map .region:hover path { stroke: var(--text-primary); stroke-width: 1.6px; }
+.map .region:hover { filter: brightness(1.08); }
+.map .m1 path, .legend i.m1 { fill: var(--m1); background: var(--m1); }
+.map .m2 path, .legend i.m2 { fill: var(--m2); background: var(--m2); }
+.map .m3 path, .legend i.m3 { fill: var(--m3); background: var(--m3); }
+.map .m4 path, .legend i.m4 { fill: var(--m4); background: var(--m4); }
+.map .m5 path, .legend i.m5 { fill: var(--m5); background: var(--m5); }
+.map .nodata path, .legend i.nodata { fill: var(--m-none); background: var(--m-none); }
+.map .region { animation: fadeIn .5s ease both; animation-delay: calc(var(--i, 0) * 25ms); }
+.map-legend { flex: 1 1 150px; min-width: 150px; margin-top: 4px; }
+.map-source { font-size: .75rem; color: var(--text-secondary); margin: 6px 0 0; }
+.mini-seg[hidden] { display: none; }

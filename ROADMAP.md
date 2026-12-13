@@ -28,7 +28,7 @@ Status: ⬜ planned · 🟨 in progress · ✅ done
 
 | # | Feature | What it adds | Status |
 |---|---|---|---|
-| 9 | **India map** | State choropleth of any estimate or ratio, with hover details | ⬜ |
+| 9 | **India map** | State choropleth of any estimate or ratio, with hover details | ✅ |
 | 10 | **Stata and Excel export** | `.dta` with variable and value labels, `.xlsx` alongside the CSV | ⬜ |
 | 11 | **Animations and polish** | Smooth chart transitions, loading progress, small interface touches | ✅ |
 

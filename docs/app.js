@@ -1,6 +1,6 @@
 // ASI Explorer: query builder over Parquet files with DuckDB-WASM.
 import * as duckdb from 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/+esm';
-import { fmtInt, fmtCompact, trendChart, rankBars, segmentBar, stackedShare, columns, dataTable } from './charts.js?v=8';
+import { fmtInt, fmtCompact, trendChart, rankBars, segmentBar, stackedShare, columns, dataTable, indiaMap } from './charts.js?v=9';
 
 const DATA = new URL('data/', location.href).href;
 const $ = (s, r = document) => r.querySelector(s);
@@ -518,6 +518,7 @@ function buildBuilderUI() {
   $('#btn-copy-sql').onclick = async () => { await navigator.clipboard.writeText(buildSQL()); flash($('#btn-copy-sql'), 'Copied'); };
   $('#btn-open-sql').onclick = () => { $('#sql-editor').value = buildSQL(); showTab('sql'); };
   $('#chart-metric').onchange = () => lastRun && drawCharts();
+  $('#map-mode').onclick = e => { const b = e.target.closest('button'); if (!b) return; mapMode = b.dataset.m; renderCharts(); };
   $('#trend-mode').onclick = e => { const b = e.target.closest('button'); if (!b) return; trendMode = b.dataset.m; renderCharts(); };
 }
 function flash(btn, text) { const t = btn.textContent; btn.textContent = text; setTimeout(() => (btn.textContent = t), 1500); }
@@ -779,7 +780,7 @@ const SIZE_SQL = `CASE WHEN f.persons_engaged IS NULL THEN 'Not reported'
   WHEN f.persons_engaged < 10 THEN '0–9' WHEN f.persons_engaged < 50 THEN '10–49'
   WHEN f.persons_engaged < 100 THEN '50–99' WHEN f.persons_engaged < 200 THEN '100–199'
   WHEN f.persons_engaged < 500 THEN '200–499' ELSE '500+' END`;
-let chartData = null, trendMode = 'level';
+let chartData = null, trendMode = 'level', mapMode = 'total', GEO = null;
 
 async function drawCharts() {
   const { from } = baseParts();
@@ -801,21 +802,24 @@ async function drawCharts() {
   const byYear = await q(`SELECT y.fiscal_year AS k, ${ex} AS v FROM ${from} JOIN dim_year y ON y.year_id = f.year_id ${where} GROUP BY 1 ORDER BY 1`);
   // cross-section charts use one year: adding stocks such as employment or capital across years is meaningless
   const lastY = Math.max(...S.years), wl = `${where}\n  AND f.year_id = ${lastY}`;
-  const byState = await q(`SELECT s.state_name AS k, ${ex} AS v FROM ${from} JOIN dim_state s ON s.state_code = f.state_code ${wl} GROUP BY 1 ORDER BY 2 DESC NULLS LAST`);
+  const byState = await q(`SELECT s.state_name AS k, f.state_code AS code, ${ex} AS v FROM ${from} JOIN dim_state s ON s.state_code = f.state_code ${wl} GROUP BY 1, 2 ORDER BY 3 DESC NULLS LAST`);
+  // estimated number of factories per state (for the map's per-factory view); DISTINCT so a factory with several lines counts once
+  const facState = await q(`SELECT state_code AS code, SUM(m) AS n FROM (SELECT DISTINCT f.year_id, f.dsl, f.state_code, f.multiplier AS m FROM ${from} ${wl}) GROUP BY 1`);
+  GEO ??= await fetch('data/india_states.json').then(r => r.json());
   const byNic = await q(`SELECT f.division_code AS code, replace(d.division_desc, 'Manufacture of ', '') AS k, ${ex} AS v
     FROM ${from} JOIN dim_nic_division d ON d.division_code = f.division_code ${wl} GROUP BY 1, 2 ORDER BY 3 DESC NULLS LAST`);
   const bySector = await q(`SELECT y.fiscal_year AS k, sc.sector_name AS s, ${ex} AS v FROM ${from}
     JOIN dim_year y ON y.year_id = f.year_id JOIN dim_sector sc ON sc.sector_code = f.sector_code ${where} GROUP BY 1, 2 ORDER BY 1`);
   const bySize = await q(`SELECT ${SIZE_SQL} AS k, ${ex} AS v FROM ${from} ${wl} GROUP BY 1`);
-  const lastFy = META.dims.year?.find(r => r[0] === lastY)?.[1] ?? byYear[byYear.length - 1]?.k ?? lastY;
-  chartData = { lastFy, catNote, m, byYear, byState, byNic, bySector, bySize: SIZE_CLASSES.map(k => bySize.find(r => r.k === k)).filter(Boolean) };
+  const lastFy = META.years.find(y => y[0] === lastY)?.[1] ?? String(lastY);
+  chartData = { lastY, facState, lastFy, catNote, m, byYear, byState, byNic, bySector, bySize: SIZE_CLASSES.map(k => bySize.find(r => r.k === k)).filter(Boolean) };
   renderCharts();
   $('#charts-wrap').hidden = false;
 }
 
 function renderCharts() {
   if (!chartData) return;
-  const { lastFy, catNote, m, byYear, byState, byNic, bySector, bySize } = chartData;
+  const { lastY, facState, lastFy, catNote, m, byYear, byState, byNic, bySector, bySize } = chartData;
   const label = $('#chart-metric').selectedOptions[0]?.textContent.replace(/ \(weighted total\)$/, '') ?? '';
   const spec = m.startsWith('w:') ? colSpec(S.ds, m.slice(2)) : null;
   const money = spec && /Rs\./.test(spec.desc);
@@ -834,7 +838,10 @@ function renderCharts() {
   dataTable($('#data-trend'), ['Year', label, 'Change'], byYear.map((r, i) => [r.k, fmtInt(r.v),
     i && byYear[i - 1].v ? `${((r.v / byYear[i - 1].v - 1) * 100).toFixed(1)}%` : '']));
 
-  // 2. states
+  // 2. map
+  drawMap(byState, facState, lastY, lastFy, label, L, m);
+
+  // 3. states
   const stTotal = byState.reduce((a, r) => a + (r.v || 0), 0);
   $('#cap-state').textContent = `Top 10 states, ${lastFy}: ${L}`;
   rankBars($('#chart-state'), byState, { label, total: stTotal > 0 && byState.every(r => (r.v ?? 0) >= 0) ? stTotal : null });
@@ -868,6 +875,43 @@ function renderCharts() {
   columns($('#chart-size'), bySize, { label });
   dataTable($('#data-size'), ['Persons engaged', label], bySize.map(r => [r.k, fmtInt(r.v)]));
 }
+function drawMap(byState, facState, lastY, lastFy, label, L, m) {
+  const perFactory = mapMode === 'factory' && m !== 'n' && m !== 'est';
+  $('#map-mode').hidden = m === 'n' || m === 'est';
+  $$('#map-mode button').forEach(b => b.classList.toggle('on', b.dataset.m === (perFactory ? 'factory' : 'total')));
+  $('#cap-map').textContent = perFactory ? `${label} per factory, by state, ${lastFy}` : `${label} by state, ${lastFy}`;
+  const val = new Map(byState.map(r => [r.code, r.v])), fac = new Map(facState.map(r => [r.code, r.n]));
+  const sum = (codes, mp) => codes.some(c => mp.get(c) != null) ? codes.reduce((a, c) => a + (mp.get(c) ?? 0), 0) : null;
+  const total = byState.reduce((a, r) => a + (r.v ?? 0), 0);
+  // ASI codes changed during the period: Ladakh (37) is part of J&K (1) before 2019-20, and
+  // Dadra & Nagar Haveli (26) is reported with Daman & Diu (25) from 2020-21. Draw what the year's data can show.
+  const byName = Object.fromEntries(GEO.states.map(g => [g.name, g]));
+  const jk = byName['Jammu & Kashmir'], la = byName['Ladakh'];
+  const ladakhSplit = lastY >= 2020;
+  let regions = GEO.states.filter(g => ladakhSplit || g !== la).map(g => {
+    const codes = !ladakhSplit && g === jk ? [1, 37] : g.codes;
+    const name = !ladakhSplit && g === jk ? 'Jammu & Kashmir (incl. Ladakh)'
+      : g.codes.length > 1 ? 'Dadra & Nagar Haveli and Daman & Diu' : (byState.find(r => r.code === g.codes[0])?.k ?? g.name);
+    return { name, codes, paths: !ladakhSplit && g === jk ? [jk.d, la.d] : [g.d] };
+  });
+  regions.forEach(r => {
+    const v = sum(r.codes, val), n = sum(r.codes, fac);
+    r.v = perFactory ? (v != null && n ? v / n : null) : v;
+    r.raw = v; r.n = n;
+  });
+  const ranked = regions.filter(r => r.v != null).sort((a, b) => b.v - a.v);
+  regions.forEach(r => {
+    if (r.v == null) return;
+    r.lines = [perFactory ? `${label} per factory: ${fmtInt(r.v)}${Math.abs(r.v) >= 1e5 ? ` (${fmtCompact(r.v)})` : ''}` : `${label}: ${fmtInt(r.v)}${Math.abs(r.v) >= 1e5 ? ` (${fmtCompact(r.v)})` : ''}`,
+      `Rank ${ranked.indexOf(r) + 1} of ${ranked.length}`];
+    if (!perFactory && total > 0 && r.v >= 0) r.lines.push(`Share of all states: ${(r.v / total * 100).toFixed(1)}%`);
+    if (r.n && m !== 'est') r.lines.push(`Estimated factories: ${fmtInt(r.n)}`);
+  });
+  indiaMap($('#chart-map'), GEO, regions, { label });
+  dataTable($('#data-map'), ['State', perFactory ? `${label} per factory` : label, 'Estimated factories'],
+    ranked.map(r => [r.name, fmtInt(r.v), fmtInt(r.n)]));
+}
+
 let resizeT;
 addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(renderCharts, 150); });
 

@@ -227,3 +227,29 @@ export function columns(el, rows, { label = '' } = {}) {
   });
   el.innerHTML = s + '</svg>';
 }
+
+// ------------------------------------------------------------------ 6. India map (choropleth by state)
+// geo: {width, height, states:[{name, codes, d}]}; regions: [{name, paths:[d], v, lines:[tooltip lines]}]
+// Five classes with equal numbers of states (quantiles): state totals are very skewed, so equal-width
+// classes would paint almost every state the palest shade.
+export function indiaMap(el, geo, regions, { label = '', fmt = fmtCompact } = {}) {
+  const vals = regions.map(r => r.v).filter(v => v != null && isFinite(v)).sort((a, b) => a - b);
+  if (!vals.length) return empty(el);
+  const q = p => vals[Math.min(vals.length - 1, Math.floor(p * vals.length))];
+  const breaks = [...new Set([0.2, 0.4, 0.6, 0.8].map(q))].filter(b => b > vals[0]);
+  const cls = v => breaks.filter(b => v >= b).length;
+  const W0 = width(el), H = Math.min(Math.round(W0 * geo.height / geo.width), 470), W = Math.round(H * geo.width / geo.height);
+  let s = `<svg class="map" viewBox="0 0 ${geo.width} ${geo.height}" width="${W}" height="${H}" role="img" aria-label="Map of India: ${esc(label)} by state">`;
+  regions.forEach((r, i) => {
+    const c = r.v == null || !isFinite(r.v) ? 'nodata' : `m${cls(r.v) + 1}`;
+    s += `<g class="region ${c}" style="--i:${i % 12}" data-tip="${tip(r.name, ...(r.v == null ? ['No data in this selection'] : r.lines))}">${r.paths.map(d => `<path d="${d}"/>`).join('')}</g>`;
+  });
+  s += '</svg>';
+  const edges = [vals[0], ...breaks, vals[vals.length - 1]];
+  const legend = edges.slice(0, -1).map((lo, i) => {
+    const hi = edges[i + 1], n = regions.filter(r => r.v != null && cls(r.v) === i).length;
+    return `<li><i class="m${i + 1}"></i>${esc(fmt(lo))} – ${esc(fmt(hi))}<span>${n} state${n === 1 ? '' : 's'}</span></li>`;
+  }).join('');
+  const nod = regions.filter(r => r.v == null).length;
+  el.innerHTML = `<div class="map-wrap">${s}<ul class="legend map-legend">${legend}${nod ? `<li><i class="nodata"></i>No data<span>${nod}</span></li>` : ''}</ul></div>`;
+}
