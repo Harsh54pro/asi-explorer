@@ -1,6 +1,7 @@
 // ASI Explorer: query builder over Parquet files with DuckDB-WASM.
 import * as duckdb from 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/+esm';
-import { fmtInt, fmtCompact, trendChart, rankBars, segmentBar, stackedShare, columns, dataTable, indiaMap } from './charts.js?v=9';
+import { fmtInt, fmtCompact, trendChart, rankBars, segmentBar, stackedShare, columns, dataTable, indiaMap, multiLine, bandChart, groupedShares, MIN_N } from './charts.js?v=10';
+import { writeDta } from './stata.js?v=1';
 
 const DATA = new URL('data/', location.href).href;
 const $ = (s, r = document) => r.querySelector(s);
@@ -104,6 +105,31 @@ const FACTORY_GROUPS = [
     col('production_subsidies', 'Production subsidies', 'Other production subsidies' + RS),
   ] },
 ];
+
+// --------------------------------------------------------------- standard economic ratios
+// Estimates are ratios of weighted totals, Σw·num / Σw·den (never an average of factory ratios), over the
+// factories that report both parts. In unit-level rows each factory gets its own num / den.
+// Terms: 'col' adds a column, '-col' subtracts it, '?col' treats a missing value as 0, '@1' counts factories.
+const PROFIT = ['gva', '-depreciation', '-wages_salaries', '-bonus', '-pf_contribution', '-welfare_expense', '-interest_paid', '-rent_buildings', '-rent_land_leases', '-rent_plant_machinery'];
+const ratio = (name, label, unit, num, den, desc) => ({ name, label, unit, num, den, desc, type: 'ratio' });
+const RATIOS = [
+  ratio('r_gva_per_worker', 'GVA per worker', 'rs', ['gva'], ['workers'], 'Labour productivity: gross value added ÷ workers (Rs. per worker per year).'),
+  ratio('r_gva_per_person', 'GVA per person engaged', 'rs', ['gva'], ['persons_engaged'], 'Gross value added ÷ persons engaged (Rs. per person per year).'),
+  ratio('r_output_per_worker', 'Output per worker', 'rs', ['total_output'], ['workers'], 'Total output ÷ workers (Rs. per worker per year).'),
+  ratio('r_capital_per_worker', 'Fixed capital per worker', 'rs', ['fixed_capital'], ['workers'], 'Capital intensity: net fixed capital ÷ workers (Rs. per worker).'),
+  ratio('r_capital_output', 'Fixed capital to output ratio', 'x', ['fixed_capital'], ['total_output'], 'Net fixed capital ÷ total output (rupees of capital per rupee of output).'),
+  ratio('r_gva_output', 'GVA to output (%)', 'pct', ['gva'], ['total_output'], 'Value-added share of output: GVA ÷ total output × 100.'),
+  ratio('r_wage_share', 'Wage share of GVA (%)', 'pct', ['wages_salaries'], ['gva'], 'Wages and salaries ÷ GVA × 100.'),
+  ratio('r_comp_share', 'Compensation share of GVA (%)', 'pct', ['wages_salaries', '?bonus', '?pf_contribution', '?welfare_expense'], ['gva'], 'Compensation (wages and salaries + bonus + PF + welfare) ÷ GVA × 100.'),
+  ratio('r_profit_share', 'Profit share of GVA (%)', 'pct', PROFIT, ['gva'], 'Profit ÷ GVA × 100. Profit = GVA − depreciation − compensation − interest paid − rent paid (ASI-style, approximate).'),
+  ratio('r_return_capital', 'Profit to invested capital (%)', 'pct', PROFIT, ['invested_capital'], 'Profit ÷ invested capital × 100 (see profit share for the profit definition).'),
+  ratio('r_avg_wage', 'Average wage per person engaged', 'rs', ['wages_salaries'], ['persons_engaged'], 'Wages and salaries ÷ persons engaged (Rs. per person per year).'),
+  ratio('r_import_share', 'Imported share of inputs (%)', 'pct', ['?imported_inputs'], ['?domestic_inputs', '?imported_inputs'], 'Import intensity: imported inputs ÷ (domestic + imported inputs) × 100.'),
+  ratio('r_female_share', 'Female share of direct workers (%)', 'pct', ['?female_workers'], ['workers', '-contract_workers'], 'Female workers directly employed ÷ workers directly employed (all workers − contract workers) × 100.'),
+  ratio('r_contract_share', 'Contract workers share (%)', 'pct', ['?contract_workers'], ['workers'], 'Workers employed through contractors ÷ all workers × 100.'),
+  ratio('r_persons_per_factory', 'Persons engaged per factory', 'n', ['persons_engaged'], ['@1'], 'Average factory size: persons engaged ÷ number of factories.'),
+];
+const RATIO = Object.fromEntries(RATIOS.map(r => [r.name, r]));
 
 const FACTORY_ATTRS = ['state_code', 'sector_code', 'scheme_code', 'status_code', 'org_type_code',
   'section_code', 'division_code', 'group_code', 'class_code', 'nic5_code', 'multiplier'];
@@ -239,6 +265,8 @@ const LABEL_DESC = {
   wc_item_desc: 'Working-capital item.', emp_cat_desc: 'Employee category (harmonised).', product_desc: 'NPCMS product description.',
   line_desc: 'Description of the serial / line.', sample_rows: 'Number of survey records in the group (unweighted).',
   est_factories: 'Estimated number of factories = sum of multipliers.',
+  sample_factories: 'Number of sampled factories (factory-year records) in the group.',
+  low_sample: `1 = the group rests on fewer than ${10} sampled factories: treat the estimate with caution.`,
 };
 const GROUPABLE = ['year_id', 'state_code', 'sector_code', 'scheme_code', 'status_code', 'org_type_code',
   'section_code', 'division_code', 'group_code', 'class_code', 'nic5_code'];
@@ -253,6 +281,7 @@ function resetState(ds = 'factory') {
     nicLevel: S.nicLevel ?? 'division', nics: S.nics ?? [],
     cats: [...(d.defCats ?? [])], items: '', cols: [...d.defCols], measures: [...d.defMeasures],
     mode: S.mode ?? 'rows', groupBy: S.groupBy ?? ['year_id', 'state_code'], weighted: S.weighted ?? true, labels: S.labels ?? true,
+    ratios: ds === 'factory' ? (S.ratios ?? []) : [], prices: S.prices ?? 'nominal', base: S.base ?? 2016,
   });
   S.groupBy = S.groupBy.filter(g => groupableFor(ds).includes(g));
 }
@@ -481,18 +510,22 @@ function buildBuilderUI() {
   };
   $('#weighted').onchange = e => { S.weighted = e.target.checked; changed(); };
   $('#labels').onchange = e => { S.labels = e.target.checked; changed(); };
+  $('#prices').onchange = e => { S.prices = e.target.value; $('#price-base-wrap').hidden = S.prices === 'nominal'; changed(); };
+  $('#price-base').innerHTML = META.years.map(([y, fy]) => `<option value="${y}">${fy}</option>`).join('');
+  $('#price-base').onchange = e => { S.base = Number(e.target.value); changed(); };
+  $('#btn-dta').onclick = downloadDTA;
   // columns
   $('#col-groups').onchange = e => {
     const n = e.target.value; if (!n) return;
-    const key = S.mode === 'agg' ? 'measures' : 'cols';
+    const key = n.startsWith('r_') ? 'ratios' : S.mode === 'agg' ? 'measures' : 'cols';
     S[key] = e.target.checked ? [...S[key], n] : S[key].filter(c => c !== n);
     changed(); renderColHeaders();
   };
   $('#col-groups').onclick = e => {
     const h = e.target.closest('header'); if (!h) return;
     if (e.target.dataset.all) {
-      const key = S.mode === 'agg' ? 'measures' : 'cols';
       const names = $$('input', h.parentElement).map(i => i.value);
+      const key = names[0]?.startsWith('r_') ? 'ratios' : S.mode === 'agg' ? 'measures' : 'cols';
       const allOn = names.every(n => S[key].includes(n));
       S[key] = allOn ? S[key].filter(c => !names.includes(c)) : [...new Set([...S[key], ...names])];
       renderColumns(); changed(); return;
@@ -505,6 +538,8 @@ function buildBuilderUI() {
     const d = DATASETS[S.ds], key = S.mode === 'agg' ? 'measures' : 'cols';
     const pool = S.mode === 'agg' ? measurable(S.ds) : allCols(S.ds);
     S[key] = p === 'default' ? [...(S.mode === 'agg' ? d.defMeasures : d.defCols)] : p === 'all' ? pool.map(c => c.name) : [];
+    if (p === 'none') S.ratios = [];
+    if (p === 'all' && S.ds === 'factory') S.ratios = RATIOS.map(r => r.name);
     renderColumns(); changed();
   };
   // results
@@ -531,7 +566,10 @@ function renderColumns() {
     ? `Each measure is summed${S.weighted ? ' with sampling weights (multiplier × value)' : ''} within each group. Hover ⓘ for definitions.`
     : 'Hover or tap ⓘ to see what a column means. Click a group heading to collapse it.';
   $('#col-presets').innerHTML = `Quick pick: <a href="#" data-p="default">recommended</a> · <a href="#" data-p="all">all</a> · <a href="#" data-p="none">none</a>`;
-  $('#col-groups').innerHTML = columnGroups(S.ds).map(g => {
+  const ratioGroup = S.ds !== 'factory' ? '' : `<div class="colgroup ratios"><header>Economic ratios ${agg ? '(ratio of weighted totals)' : '(per factory)'} <span><a href="#" data-all="1">toggle all</a> · <b class="cnt"></b></span></header><div class="collist">${RATIOS.map(r =>
+      `<label><input type="checkbox" value="${r.name}" ${S.ratios.includes(r.name) ? 'checked' : ''}>${esc(r.label)}
+       <span class="i" data-tip="<b>${r.name}</b>${esc(r.desc)}${agg ? ' Estimated as Σ multiplier × numerator ÷ Σ multiplier × denominator.' : ''}">ⓘ</span></label>`).join('')}</div></div>`;
+  $('#col-groups').innerHTML = ratioGroup + columnGroups(S.ds).map(g => {
     const cols = agg ? g.cols.filter(c => c.type === 'num' && c.name !== 'multiplier') : g.cols;
     if (!cols.length) return '';
     return `<div class="colgroup"><header>${esc(g.g)} <span><a href="#" data-all="1">toggle all</a> · <b class="cnt"></b></span></header><div class="collist">${cols.map(c =>
@@ -544,7 +582,7 @@ function renderColHeaders() {
   const key = S.mode === 'agg' ? 'measures' : 'cols';
   $$('.colgroup').forEach(g => {
     const names = $$('input', g).map(i => i.value);
-    $('.cnt', g).textContent = `${names.filter(n => S[key].includes(n)).length}/${names.length}`;
+    $('.cnt', g).textContent = `${names.filter(n => (n.startsWith('r_') ? S.ratios : S[key]).includes(n)).length}/${names.length}`;
   });
 }
 
@@ -574,17 +612,65 @@ function refreshAll() {
   }).join('');
   $('#weighted').checked = S.weighted;
   $('#labels').checked = S.labels;
+  $('#prices').value = S.prices; $('#price-base').value = S.base; $('#price-base-wrap').hidden = S.prices === 'nominal';
   renderColumns();
   changed();
 }
+
+// --------------------------------------------------------------- prices: current or constant
+// WPI (base 2011-12 = 100) from the Office of the Economic Adviser; see make_deflators.py.
+let DEFL = null, deflKey = '';
+const PRICE_NAMES = { wpi_ind: 'WPI of each industry (NIC 2-digit)', wpi_mfg: 'WPI manufactured products', wpi_all: 'WPI all commodities' };
+const real = () => S.prices !== 'nominal' && !!DEFL;
+const fyOf = y => META.years.find(r => r[0] === Number(y))?.[1] ?? String(y);
+const isMoney = c => !!c && c.type !== 'ratio' && /Rs\./.test(c.desc ?? '');
+function priceIndex(series, div, y) {
+  if (series === 'wpi_all') return DEFL.wpi_all[y];
+  if (series === 'wpi_ind' && DEFL.nic2[div]) return DEFL.nic2[div][y];
+  return DEFL.wpi_mfg[y];
+}
+async function prepareDeflator() {   // (re)build the small deflator table the SQL joins on
+  if (!real()) return;
+  const key = `${S.prices}:${S.base}`;
+  if (key === deflKey) return;
+  const divs = ['', ...META.dims.division.map(r => r[0])];
+  const vals = [];
+  for (const y of DEFL.years) for (const d of divs) {
+    const f = priceIndex(S.prices, d, y) / priceIndex(S.prices, d, String(S.base));
+    vals.push(`(${y}, '${d}', ${f.toFixed(6)}, ${priceIndex(S.prices, d, y)})`);
+  }
+  await conn.query(`CREATE OR REPLACE TABLE deflator AS SELECT * FROM (VALUES ${vals.join(', ')}) t(year_id, division_code, f, wpi)`);
+  deflKey = key;
+}
+// a column as SQL; money is divided by the price factor when constant prices are chosen
+const colExpr = c => isMoney(c) && real() ? `(${c.src}.${c.name} / dfl.f)` : `${c.src}.${c.name}`;
+function termSQL(t, i) {
+  if (t === '@1') return '1';
+  const sign = t[0] === '-' ? '-' : '', zero = t.includes('?') || i > 0, name = t.replace(/^[-?]+/, '');
+  const e = colExpr({ ...ALL_FACTORY_COLS[name], src: 'f' });
+  return `${sign}${zero ? `COALESCE(${e}, 0)` : e}`;
+}
+const partSQL = terms => terms.length === 1 ? termSQL(terms[0], 0) : `(${terms.map(termSQL).join(' + ').replace(/\+ -/g, '- ')})`;
+const ratioScale = r => (r.unit === 'pct' ? ' * 100' : '');
+function ratioEstimate(r, weighted = true) {
+  const n = partSQL(r.num), d = partSQL(r.den), w = weighted ? 'f.multiplier * ' : '';
+  const ok = `${n} IS NOT NULL AND ${d} IS NOT NULL`;
+  return `SUM(${w}${n}) FILTER (WHERE ${ok}) / NULLIF(SUM(${w}${d}) FILTER (WHERE ${ok}), 0)${ratioScale(r)}`;
+}
+const ratioPerFactory = r => `CASE WHEN ${partSQL(r.den)} <> 0 THEN ${partSQL(r.num)} / ${partSQL(r.den)}${ratioScale(r)} END`;
+const ratioFmt = r => r.unit === 'pct' ? (v => v == null ? '–' : `${v.toLocaleString('en-IN', { maximumFractionDigits: 1 })}%`)
+  : r.unit === 'x' ? (v => v == null ? '–' : v.toLocaleString('en-IN', { maximumFractionDigits: 2 }))
+  : r.unit === 'n' ? (v => v == null ? '–' : v.toLocaleString('en-IN', { maximumFractionDigits: 1 })) : fmtCompact;
+const priceNote = () => real() ? `Money values at constant ${fyOf(S.base)} prices (deflated by ${PRICE_NAMES[S.prices]}).` : '';
 
 // --------------------------------------------------------------- SQL generation
 const parseItems = s => (s || '').split(/[\s,;]+/).filter(x => /^\d{1,7}$/.test(x)).map(x => x.padStart(7, '0'));
 const sqlList = arr => arr.map(v => (typeof v === 'number' ? v : `'${String(v).replace(/'/g, "''")}'`)).join(', ');
 
-function baseParts() {
+function baseParts({ noNic = false } = {}) {
   const d = DATASETS[S.ds], line = S.ds !== 'factory';
-  const from = line ? `${S.ds} t\nJOIN factory f ON f.year_id = t.year_id AND f.dsl = t.dsl` : 'factory f';
+  let from = line ? `${S.ds} t\nJOIN factory f ON f.year_id = t.year_id AND f.dsl = t.dsl` : 'factory f';
+  if (real()) from += `\nLEFT JOIN deflator dfl ON dfl.year_id = f.year_id AND dfl.division_code = COALESCE(f.division_code, '')`;
   const where = [];
   const yrs = S.years.join(', ');
   where.push(`f.year_id IN (${yrs})`);
@@ -594,7 +680,7 @@ function baseParts() {
   if (S.sectors.length) where.push(`f.sector_code IN (${sqlList(S.sectors)})`);
   if (S.orgs.length) where.push(`f.org_type_code IN (${sqlList(S.orgs)})`);
   if (S.schemes.length) where.push(`f.scheme_code IN (${sqlList(S.schemes)})`);
-  if (S.nics.length) where.push(`f.${S.nicLevel === 'nic5' ? 'nic5' : S.nicLevel}_code IN (${sqlList(S.nics.map(String))})`);
+  if (S.nics.length && !noNic) where.push(`f.${S.nicLevel === 'nic5' ? 'nic5' : S.nicLevel}_code IN (${sqlList(S.nics.map(String))})`);
   if (line && S.cats.length) where.push(`t.${d.cat} IN (${sqlList(S.cats)})`);
   const items = d.items ? parseItems(S.items) : [];
   if (items.length) where.push(`t.item_code IN (${sqlList(items)})`);
@@ -605,7 +691,7 @@ function selectWithLabels(names, joins) {
   const out = [];
   for (const n of names) {
     const c = colSpec(S.ds, n); if (!c) continue;
-    out.push(`${c.src}.${n}`);
+    out.push(isMoney(c) && real() ? `${colExpr(c)} AS ${n}` : `${c.src}.${n}`);
     const ld = S.labels && c.type !== 'num' && labelDim(S.ds, n);
     if (ld) {
       const [tbl, key, desc, as] = ld, al = `l_${n}`;
@@ -623,15 +709,20 @@ function buildSQL() {
   if (S.mode === 'rows') {
     const names = order(allCols(S.ds).map(c => c.name).filter(n => S.cols.includes(n))).map(c => c.name);
     const sel = selectWithLabels(names.length ? names : ['year_id', 'dsl'], joins);
+    for (const r of RATIOS.filter(r => S.ratios.includes(r.name))) sel.push(`${ratioPerFactory(r)} AS ${r.name}`);
     const ord = S.ds === 'factory' ? 'f.year_id, f.dsl' : `t.year_id, t.dsl, t.${DATASETS[S.ds].cat}`;
     return `SELECT ${sel.join(',\n       ')}\nFROM ${from}${joins.length ? '\n' + joins.join('\n') : ''}\n${where}\nORDER BY ${ord}`;
   }
   const groups = groupableFor(S.ds).filter(g => S.groupBy.includes(g));
   const sel = selectWithLabels(groups, joins);
   sel.push('COUNT(*) AS sample_rows');
+  const nFac = S.ds === 'factory' ? 'COUNT(*)' : 'COUNT(DISTINCT f.year_id * 10000000 + f.dsl)';
+  if (S.ds !== 'factory') sel.push(`${nFac} AS sample_factories`);
   if (S.ds === 'factory') sel.push('ROUND(SUM(f.multiplier)) AS est_factories');
+  sel.push(`CASE WHEN ${nFac} < ${MIN_N} THEN 1 ELSE 0 END AS low_sample`);
   for (const m of measurable(S.ds).filter(c => S.measures.includes(c.name)))
-    sel.push(S.weighted ? `SUM(f.multiplier * ${m.src}.${m.name}) AS ${m.name}` : `SUM(${m.src}.${m.name}) AS ${m.name}`);
+    sel.push(S.weighted ? `SUM(f.multiplier * ${colExpr(m)}) AS ${m.name}` : `SUM(${colExpr(m)}) AS ${m.name}`);
+  for (const r of RATIOS.filter(r => S.ratios.includes(r.name))) sel.push(`${ratioEstimate(r, S.weighted)} AS ${r.name}`);
   return `SELECT ${sel.join(',\n       ')}\nFROM ${from}${joins.length ? '\n' + joins.join('\n') : ''}\n${where}`
     + (groups.length ? `\nGROUP BY ALL\nORDER BY ${groups.map(g => `${colSpec(S.ds, g).src}.${g}`).join(', ')}` : '');
 }
@@ -647,7 +738,8 @@ function summaryHTML() {
     ? `${S.weighted ? 'Weighted all-India estimates' : 'Unweighted sample totals'} from ${b(d.title.toLowerCase())} (block ${d.block}), `
       + (S.groupBy.length ? `one row per ${b(groupableFor(S.ds).filter(g => S.groupBy.includes(g)).map(g => (colSpec(S.ds, g) ?? ALL_FACTORY_COLS[g]).label.toLowerCase()).join(' × '))}` : 'as a single total row')
       + `, totalling ${b(S.measures.filter(m => measurable(S.ds).some(c => c.name === m)).length + ' measures')}`
-    : `Unit-level ${b(d.grain)} (block ${d.block}) with ${b(S.cols.length + ' columns')}`;
+      + (S.ratios.length ? ` and estimating ${b(S.ratios.length + ' ratio' + (S.ratios.length > 1 ? 's' : ''))}` : '')
+    : `Unit-level ${b(d.grain)} (block ${d.block}) with ${b(S.cols.length + ' columns')}` + (S.ratios.length ? ` and ${b(S.ratios.length + ' per-factory ratio' + (S.ratios.length > 1 ? 's' : ''))}` : '');
   s += `, for ${b(S.years.length === META.years.length ? 'all 9 years' : listText(fy, 4))}`;
   const parts = [];
   parts.push(S.states.length ? `in ${b(listText(name(META.dims.state, S.states)))}` : `in ${b('all states')}`);
@@ -664,6 +756,7 @@ function summaryHTML() {
   if (items.length) parts.push(`item codes ${b(listText(items))}`);
   s += ', ' + parts.join(', ') + '.';
   if (S.labels) s += ' Codes come with readable names.';
+  if (real()) s += ` ${b(priceNote())}`;
   return s;
 }
 
@@ -688,7 +781,7 @@ function changed() {
   const w = aggWarning();
   $('#agg-warn').hidden = !w.length; $('#agg-warn').innerHTML = w.join('<br>');
   const ok = !!conn && S.years.length > 0;
-  $('#btn-run').disabled = !ok; $('#btn-csv').disabled = !ok;
+  $('#btn-run').disabled = !ok; $('#btn-csv').disabled = !ok; $('#btn-dta').disabled = !ok;
   if (lastRun) setStatus('Selection changed. Press Preview to refresh the numbers below.');
   dirty = true;
   history.replaceState(null, '', '#' + encodeState());
@@ -729,6 +822,7 @@ async function runPreview() {
   setStatus('Preparing…');
   try {
     await ensureFiles(neededFiles(), setStatus, setProgress);
+    await prepareDeflator();
     setBusy(true);
     setStatus('Running the query…');
     const line = S.ds !== 'factory';
@@ -746,6 +840,16 @@ async function runPreview() {
     $('#kpis').innerHTML = kp.map(([, , l], i) => `<div class="kpi" style="--i:${i}"><div class="v"></div><div class="l">${l}</div></div>`).join('');
     $$('#kpis .v').forEach((el, i) => { const [v, f] = kp[i]; v == null ? (el.textContent = f()) : countUp(el, v, n => f(Math.round(n))); });
     renderTable($('#preview'), prev);
+    // sample-size check on the groups of an aggregated table
+    const sw = $('#sample-warn');
+    sw.hidden = true;
+    if (S.mode === 'agg') {
+      const [c] = await q(`SELECT COUNT(*) FILTER (WHERE low_sample = 1) AS low, COUNT(*) AS n, MIN(${S.ds === 'factory' ? 'sample_rows' : 'sample_factories'}) AS mn FROM (${sql})`);
+      if (c.low) {
+        sw.hidden = false;
+        sw.innerHTML = `⚠ <b>${fmtInt(c.low)} of ${fmtInt(c.n)} groups</b> rest on fewer than ${MIN_N} sampled factories (the smallest on ${fmtInt(c.mn)}). Their estimates are unreliable: they are shaded in the preview and flagged with <code>low_sample = 1</code> in the download. Group more coarsely (for example by NIC division instead of class, or without the state) for sturdier numbers.`;
+      }
+    }
     $('#preview-wrap').hidden = false;
     $('#preview-title').textContent = `Preview: first ${Math.min(100, prev.length)} of ${fmtInt(outRows)} rows`;
     buildMetricSelect();
@@ -763,7 +867,10 @@ function buildMetricSelect() {
   const opts = [['n', S.ds === 'factory' ? 'Factory records (count)' : 'Rows (count)']];
   if (S.ds === 'factory') opts.push(['est', 'Estimated factories (weighted)']);
   for (const c of measurable(S.ds)) opts.push([`w:${c.name}`, `${c.label} (weighted total)`]);
-  sel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('');
+  const ropts = S.ds === 'factory' ? RATIOS.map(r => [`r:${r.name}`, r.label]) : [];
+  sel.innerHTML = `<optgroup label="Totals">${opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</optgroup>`
+    + (ropts.length ? `<optgroup label="Economic ratios">${ropts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</optgroup>` : '');
+  opts.push(...ropts);
   const def = S.ds === 'factory' ? 'est' : `w:${DATASETS[S.ds].defMeasures[0]}`;
   sel.value = opts.some(o => o[0] === prev) && sel.dataset.ds === S.ds ? prev : def;
   sel.dataset.ds = S.ds;
@@ -771,8 +878,9 @@ function buildMetricSelect() {
 function metricExpr(m) {
   if (m === 'n') return 'COUNT(*)';
   if (m === 'est') return 'SUM(f.multiplier)';
+  if (m.startsWith('r:')) return ratioEstimate(RATIO[m.slice(2)]);
   const c = colSpec(S.ds, m.slice(2));
-  return `SUM(f.multiplier * ${c.src}.${c.name})`;
+  return `SUM(f.multiplier * ${colExpr(c)})`;
 }
 
 const SIZE_CLASSES = ['0–9', '10–49', '50–99', '100–199', '200–499', '500+', 'Not reported'];
@@ -783,104 +891,212 @@ const SIZE_SQL = `CASE WHEN f.persons_engaged IS NULL THEN 'Not reported'
 let chartData = null, trendMode = 'level', mapMode = 'total', GEO = null;
 
 async function drawCharts() {
+  await prepareDeflator();
   const { from } = baseParts();
   let { where } = baseParts();
   // Line-item blocks hold component rows and subtotal rows. With no category chosen, chart the
   // components only: they add up to the total, and nothing is counted twice.
   const d = DATASETS[S.ds];
-  let catNote = '';
+  let catNote = '', catWhere = '';
   if (d.cat) {
     const totals = META.dims[d.catDim].filter(r => r[2]).map(r => r[0]);
     if (!S.cats.length && totals.length) {
-      where += `\n  AND t.${d.cat} NOT IN (${totals.join(', ')})`;
+      catWhere = `\n  AND t.${d.cat} NOT IN (${totals.join(', ')})`;
+      where += catWhere;
       catNote = ` Subtotal rows (${totals.join(', ')}) are left out so nothing is counted twice.`;
     } else if (S.cats.length > 1 && S.cats.some(c => totals.includes(c)))
       catNote = ' Warning: your selection includes subtotal rows together with other rows, so these totals count some values twice.';
   }
-  const m = $('#chart-metric').value, ex = metricExpr(m);
+  const m = $('#chart-metric').value, ex = metricExpr(m), ns = 'COUNT(DISTINCT f.dsl) AS ns';
   // one query at a time: queries on a DuckDB-WASM connection run serially anyway
-  const byYear = await q(`SELECT y.fiscal_year AS k, ${ex} AS v FROM ${from} JOIN dim_year y ON y.year_id = f.year_id ${where} GROUP BY 1 ORDER BY 1`);
+  const byYear = await q(`SELECT y.fiscal_year AS k, f.year_id AS y, ${ex} AS v, ${ns} FROM ${from} JOIN dim_year y ON y.year_id = f.year_id ${where} GROUP BY 1, 2 ORDER BY 1`);
   // cross-section charts use one year: adding stocks such as employment or capital across years is meaningless
   const lastY = Math.max(...S.years), wl = `${where}\n  AND f.year_id = ${lastY}`;
-  const byState = await q(`SELECT s.state_name AS k, f.state_code AS code, ${ex} AS v FROM ${from} JOIN dim_state s ON s.state_code = f.state_code ${wl} GROUP BY 1, 2 ORDER BY 3 DESC NULLS LAST`);
+  const byState = await q(`SELECT s.state_name AS k, f.state_code AS code, ${ex} AS v, ${ns} FROM ${from} JOIN dim_state s ON s.state_code = f.state_code ${wl} GROUP BY 1, 2 ORDER BY 3 DESC NULLS LAST`);
   // estimated number of factories per state (for the map's per-factory view); DISTINCT so a factory with several lines counts once
   const facState = await q(`SELECT state_code AS code, SUM(m) AS n FROM (SELECT DISTINCT f.year_id, f.dsl, f.state_code, f.multiplier AS m FROM ${from} ${wl}) GROUP BY 1`);
+  // the same totals without the industry filter, for location quotients
+  let allState = null;
+  if (S.nics.length && !m.startsWith('r:') && m !== 'n') {
+    const nb = baseParts({ noNic: true });
+    allState = await q(`SELECT f.state_code AS code, ${ex} AS v FROM ${nb.from} ${nb.where}${catWhere}\n  AND f.year_id = ${lastY} GROUP BY 1`);
+  }
   GEO ??= await fetch('data/india_states.json').then(r => r.json());
-  const byNic = await q(`SELECT f.division_code AS code, replace(d.division_desc, 'Manufacture of ', '') AS k, ${ex} AS v
+  const byNic = await q(`SELECT f.division_code AS code, replace(d.division_desc, 'Manufacture of ', '') AS k, ${ex} AS v, ${ns}
     FROM ${from} JOIN dim_nic_division d ON d.division_code = f.division_code ${wl} GROUP BY 1, 2 ORDER BY 3 DESC NULLS LAST`);
-  const bySector = await q(`SELECT y.fiscal_year AS k, sc.sector_name AS s, ${ex} AS v FROM ${from}
+  const bySector = await q(`SELECT y.fiscal_year AS k, sc.sector_name AS s, ${ex} AS v, ${ns} FROM ${from}
     JOIN dim_year y ON y.year_id = f.year_id JOIN dim_sector sc ON sc.sector_code = f.sector_code ${where} GROUP BY 1, 2 ORDER BY 1`);
-  const bySize = await q(`SELECT ${SIZE_SQL} AS k, ${ex} AS v FROM ${from} ${wl} GROUP BY 1`);
-  const lastFy = META.years.find(y => y[0] === lastY)?.[1] ?? String(lastY);
-  chartData = { lastY, facState, lastFy, catNote, m, byYear, byState, byNic, bySector, bySize: SIZE_CLASSES.map(k => bySize.find(r => r.k === k)).filter(Boolean) };
+  const bySize = await q(`SELECT ${SIZE_SQL} AS k, ${ex} AS v, ${ns} FROM ${from} ${wl} GROUP BY 1`);
+  const lastFy = fyOf(lastY);
+  chartData = { lastY, facState, allState, lastFy, catNote, m, byYear, byState, byNic, bySector, bySize: SIZE_CLASSES.map(k => bySize.find(r => r.k === k)).filter(Boolean) };
   renderCharts();
   $('#charts-wrap').hidden = false;
+  await drawAnalysis({ from, where, wl, lastY, lastFy, m });
+}
+
+// --------------------------------------------------------------- distribution and concentration
+// Per-factory values of the chosen measure: a ratio per factory, a column, or (for counts) persons engaged.
+function perFactory(m) {
+  const line = S.ds !== 'factory';
+  if (m.startsWith('r:')) { const r = RATIO[m.slice(2)]; return { x: ratioPerFactory(r), label: r.label, fmt: ratioFmt(r), agg: false }; }
+  if (m.startsWith('w:')) {
+    const c = colSpec(S.ds, m.slice(2));
+    return { x: line && c.src === 't' ? `SUM(${colExpr(c)})` : colExpr(c), label: c.label, fmt: fmtCompact, agg: line && c.src === 't' };
+  }
+  const pe = { ...ALL_FACTORY_COLS.persons_engaged, src: 'f' };
+  return { x: colExpr(pe), label: pe.label, fmt: fmtCompact, agg: false, fallback: true };
+}
+// one row per factory-year: y, d (NIC code at the chosen level), x, w
+function factoryValues(pf, from, where, dcol = 'f.division_code') {
+  return pf.agg
+    ? `SELECT f.year_id AS y, ANY_VALUE(${dcol}) AS d, ${pf.x} AS x, ANY_VALUE(f.multiplier) AS w FROM ${from} ${where} GROUP BY f.year_id, f.dsl`
+    : `SELECT DISTINCT f.year_id AS y, f.dsl, ${dcol} AS d, ${pf.x} AS x, f.multiplier AS w FROM ${from} ${where}`;
+}
+let analysisData = null;
+async function drawAnalysis({ from, where, wl, lastY, lastFy, m }) {
+  const pf = perFactory(m);
+  $('#dist-wrap').hidden = false;
+  $('#dist-note').textContent = 'Computing distribution and concentration…';
+  // 1. weighted percentiles across factories, by year
+  const pct = p => `MIN(x) FILTER (WHERE cw >= ${p})`;
+  const dist = await q(`WITH v AS (${factoryValues(pf, from, where)}),
+    c AS (SELECT y, x, SUM(w) OVER (PARTITION BY y ORDER BY x ROWS UNBOUNDED PRECEDING) / SUM(w) OVER (PARTITION BY y) AS cw FROM v WHERE x IS NOT NULL)
+    SELECT y, ${pct(0.1)} AS p10, ${pct(0.25)} AS p25, ${pct(0.5)} AS p50, ${pct(0.75)} AS p75, ${pct(0.9)} AS p90, COUNT(*) AS ns FROM c GROUP BY y ORDER BY y`);
+  // 2. the "missing middle": shares of factories, employment and GVA by size class (latest year)
+  const mm = await q(`SELECT ${SIZE_SQL.replace(/f\.persons_engaged/g, 'pe')} AS k, SUM(w) AS est, SUM(w * pe) AS persons, SUM(w * g) AS gva FROM (
+      SELECT DISTINCT f.year_id, f.dsl, f.multiplier AS w, f.persons_engaged AS pe, f.gva AS g FROM ${from} ${wl}) GROUP BY 1`);
+  // 3. concentration across factories within industries (latest year): HHI and top-4 share
+  const lvl = !S.nics.length ? 'division' : { section: 'division', division: 'group', group: 'class', class: 'nic5', nic5: 'nic5' }[S.nicLevel];
+  const cm = m.startsWith('w:') ? m : 'w:total_output';
+  const cpf = perFactory(S.ds === 'factory' || cm !== 'w:total_output' ? cm : 'w:total_output');
+  const conc = cm.startsWith('w:') && colSpec(S.ds, cm.slice(2)) ? await q(`WITH v AS (SELECT d, x, w FROM (${factoryValues(cpf, from, wl, `f.${lvl}_code`)}) WHERE x > 0),
+      t AS (SELECT d, x, w, SUM(w * x) OVER (PARTITION BY d) AS tot,
+                   COALESCE(SUM(w) OVER (PARTITION BY d ORDER BY x DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before FROM v)
+      SELECT d, ANY_VALUE(tot) AS total, SUM(w * x * x) / (ANY_VALUE(tot) * ANY_VALUE(tot)) * 10000 AS hhi,
+             SUM(LEAST(w, GREATEST(0, 4 - before)) * x) / ANY_VALUE(tot) * 100 AS cr4, COUNT(*) AS ns, SUM(w) AS est
+      FROM t GROUP BY d ORDER BY total DESC LIMIT 12`) : [];
+  analysisData = { pf, dist, mm, conc, lvl, cpf, lastFy };
+  renderAnalysis();
+}
+function renderAnalysis() {
+  if (!analysisData) return;
+  const { pf, dist, mm, conc, lvl, cpf, lastFy } = analysisData;
+  const notes = [];
+  if (pf.fallback) notes.push('The measure above is a count, so the spread uses persons engaged per factory.');
+  notes.push('Percentiles are weighted by the multiplier, so they describe all factories, not just the sample.');
+  if (real()) notes.push(priceNote());
+  $('#dist-note').textContent = notes.join(' ');
+  // spread
+  $('#cap-dist').textContent = `Spread across factories: ${pf.label}${pf.label.includes('%') || /per |ratio|share/i.test(pf.label) ? '' : ' per factory'}`;
+  const rows = dist.map(r => ({ ...r, k: fyOf(r.y) }));
+  bandChart($('#chart-dist'), rows, { label: pf.label, fmt: pf.fmt });
+  dataTable($('#data-dist'), ['Year', '10th', '25th', 'Median', '75th', '90th', 'Factories'], rows.map(r => [r.k, pf.fmt(r.p10), pf.fmt(r.p25), pf.fmt(r.p50), pf.fmt(r.p75), pf.fmt(r.p90), fmtInt(r.ns)]));
+  // missing middle
+  const tot = k => mm.reduce((a, r) => a + Math.max(0, r[k] ?? 0), 0);
+  const T = { est: tot('est'), persons: tot('persons'), gva: tot('gva') };
+  const series = ['Factories', 'Persons engaged', 'GVA'], key = { Factories: 'est', 'Persons engaged': 'persons', GVA: 'gva' };
+  const cats = SIZE_CLASSES.filter(k => k !== 'Not reported').map(k => mm.find(r => r.k === k)).filter(Boolean)
+    .map(r => ({ k: r.k, vals: Object.fromEntries(series.map(n => [n, T[key[n]] > 0 ? Math.max(0, r[key[n]] ?? 0) / T[key[n]] : 0])) }));
+  $('#cap-mm').textContent = `Factories, jobs and value added by factory size, ${lastFy}`;
+  groupedShares($('#chart-mm'), cats, series, { label: 'Shares by size class' });
+  dataTable($('#data-mm'), ['Persons engaged', ...series.map(n => `${n} (share)`)], cats.map(c => [c.k, ...series.map(n => `${(c.vals[n] * 100).toFixed(1)}%`)]));
+  // concentration
+  const lvlName = { division: 'NIC division', group: 'NIC group', class: 'NIC class', nic5: 'NIC sub-class' }[lvl];
+  const dimKey = { division: 'division', group: 'group', class: 'class', nic5: 'subclass' }[lvl];
+  const nm = c => { const r = META.dims[dimKey]?.find(x => String(x[0]) === String(c)); return `${c} ${r ? r[1].replace(/^Manufacture of /, '') : ''}`.trim(); };
+  $('#cap-conc').textContent = `Concentration, ${lastFy}: share of the 4 largest factories in ${cpf.label.toLowerCase()}, 12 largest industries (${lvlName})`;
+  if (!conc.length) $('#chart-conc').innerHTML = '<p class="hint chart-empty">Concentration needs a total measure.</p>';
+  else rankBars($('#chart-conc'), [...conc].sort((a, b) => b.cr4 - a.cr4).map(r => ({ k: nm(r.d), v: r.cr4, ns: r.ns, hhi: r.hhi, est: r.est })),
+    { label: 'Top-4 share', fmt: v => `${v.toLocaleString('en-IN', { maximumFractionDigits: 1 })}%`, max: 12,
+      extra: r => [`HHI: ${fmtInt(r.hhi)} (0 = many small factories, 10,000 = one factory)`, `Estimated factories: ${fmtInt(r.est)}`] });
+  dataTable($('#data-conc'), [lvlName, `Total ${cpf.label.toLowerCase()}`, 'Top-4 share', 'HHI', 'Sampled factories'],
+    conc.map(r => [nm(r.d), fmtCompact(r.total), `${r.cr4.toFixed(1)}%`, fmtInt(r.hhi), fmtInt(r.ns)]));
 }
 
 function renderCharts() {
   if (!chartData) return;
-  const { lastY, facState, lastFy, catNote, m, byYear, byState, byNic, bySector, bySize } = chartData;
+  const { lastY, facState, allState, lastFy, catNote, m, byYear, byState, byNic, bySector, bySize } = chartData;
   const label = $('#chart-metric').selectedOptions[0]?.textContent.replace(/ \(weighted total\)$/, '') ?? '';
+  const R = m.startsWith('r:') ? RATIO[m.slice(2)] : null, fmt = R ? ratioFmt(R) : fmtCompact;
   const spec = m.startsWith('w:') ? colSpec(S.ds, m.slice(2)) : null;
-  const money = spec && /Rs\./.test(spec.desc);
-  $('#chart-note').textContent = m === 'n'
-    ? 'Counts of survey records (unweighted). Choose a weighted measure for all-India estimates.'
-    : money ? 'Weighted all-India estimates in current rupees (not adjusted for inflation). L Cr = lakh crore, Cr = crore, L = lakh.'
-    : 'Weighted all-India estimates. L = lakh, k = thousand.';
-  $('#chart-note').textContent += catNote;
+  const money = (spec && isMoney(spec)) || R?.unit === 'rs';
+  const notes = [m === 'n' ? 'Counts of survey records (unweighted). Choose a weighted measure for all-India estimates.'
+    : R ? `Ratio of weighted totals: ${R.desc}`
+    : 'Weighted all-India estimates.'];
+  if (money) notes.push(real() ? priceNote() : 'Current rupees (not adjusted for inflation: choose constant prices in step 4/5).');
+  if (money || !R) notes.push('L Cr = lakh crore, Cr = crore, L = lakh, k = thousand.');
+  const all = [...byYear, ...byState, ...byNic, ...bySize, ...bySector];
+  if (all.some(r => r.ns < MIN_N)) notes.push(`Faded marks (⚠) rest on fewer than ${MIN_N} sampled factories.`);
+  $('#chart-note').textContent = notes.join(' ') + catNote;
   const L = label.replace(/^([A-Z])(?![A-Z&])/, c => c.toLowerCase());
 
-  // 1. trend
+  // 1. trend (+ compound annual growth between the first and last selected years)
   const modeTxt = { level: '', growth: ': year-on-year growth', index: `: index, ${byYear[0]?.k ?? 'first year'} = 100` }[trendMode];
-  $('#cap-trend').textContent = `${label} by survey year${modeTxt}`;
+  const f0 = byYear[0], f1 = byYear[byYear.length - 1], span = f1 && f0 ? f1.y - f0.y : 0;
+  const cagr = span > 0 && f0.v > 0 && f1.v > 0 ? ((f1.v / f0.v) ** (1 / span) - 1) * 100 : null;
+  $('#cap-trend').textContent = `${label} by survey year${modeTxt}` + (cagr != null ? ` · ${cagr >= 0 ? '+' : '−'}${Math.abs(cagr).toFixed(1)}% a year (CAGR ${f0.k} to ${f1.k})` : '');
   $$('#trend-mode button').forEach(b => b.classList.toggle('on', b.dataset.m === trendMode));
-  trendChart($('#chart-trend'), byYear, { mode: trendMode, label });
-  dataTable($('#data-trend'), ['Year', label, 'Change'], byYear.map((r, i) => [r.k, fmtInt(r.v),
-    i && byYear[i - 1].v ? `${((r.v / byYear[i - 1].v - 1) * 100).toFixed(1)}%` : '']));
+  trendChart($('#chart-trend'), byYear, { mode: trendMode, label, fmt });
+  dataTable($('#data-trend'), ['Year', label, 'Change', 'Sampled factories'], byYear.map((r, i) => [r.k, R ? fmt(r.v) : fmtInt(r.v),
+    i && byYear[i - 1].v ? `${((r.v / byYear[i - 1].v - 1) * 100).toFixed(1)}%` : '', fmtInt(r.ns)]));
 
   // 2. map
-  drawMap(byState, facState, lastY, lastFy, label, L, m);
+  drawMap(byState, facState, allState, lastY, lastFy, label, L, m, fmt);
 
   // 3. states
   const stTotal = byState.reduce((a, r) => a + (r.v || 0), 0);
-  $('#cap-state').textContent = `Top 10 states, ${lastFy}: ${L}`;
-  rankBars($('#chart-state'), byState, { label, total: stTotal > 0 && byState.every(r => (r.v ?? 0) >= 0) ? stTotal : null });
-  dataTable($('#data-state'), ['State', label], byState.map(r => [r.k, fmtInt(r.v)]));
+  $('#cap-state').textContent = R ? `States with the highest ${L}, ${lastFy}` : `Top 10 states, ${lastFy}: ${L}`;
+  rankBars($('#chart-state'), byState, { label, fmt, total: !R && stTotal > 0 && byState.every(r => (r.v ?? 0) >= 0) ? stTotal : null });
+  dataTable($('#data-state'), ['State', label, 'Sampled factories'], byState.map(r => [r.k, R ? fmt(r.v) : fmtInt(r.v), fmtInt(r.ns)]));
 
-  // 3. industry mix: one whole split into the top 5 divisions + Other
+  // 4. industry mix: one whole split into the top 5 divisions + Other (ratios: ranked bars)
   const nicPos = byNic.every(r => (r.v ?? 0) >= 0);
-  if (nicPos && byNic.length) {
+  if (!R && nicPos && byNic.length) {
     const top = byNic.slice(0, 5).map(r => ({ k: `${r.code} ${r.k}`, v: r.v || 0 }));
     const rest = byNic.slice(5).reduce((a, r) => a + (r.v || 0), 0);
     if (rest > 0) top.push({ k: `Other (${byNic.length - 5} divisions)`, v: rest, other: true });
     $('#cap-mix').textContent = `Industry mix, ${lastFy}: share of ${L} by NIC division`;
     segmentBar($('#chart-mix'), top, { label });
   } else {
-    $('#cap-mix').textContent = `Top 10 industries (NIC division), ${lastFy}: ${L}`;
-    rankBars($('#chart-mix'), byNic.map(r => ({ k: `${r.code} ${r.k}`, v: r.v })), { label });
+    $('#cap-mix').textContent = R ? `Industries (NIC division) with the highest ${L}, ${lastFy}` : `Top 10 industries (NIC division), ${lastFy}: ${L}`;
+    rankBars($('#chart-mix'), byNic.map(r => ({ k: `${r.code} ${r.k}`, v: r.v, ns: r.ns })), { label, fmt });
   }
-  dataTable($('#data-mix'), ['NIC division', label], byNic.map(r => [`${r.code} ${r.k}`, fmtInt(r.v)]));
+  dataTable($('#data-mix'), ['NIC division', label, 'Sampled factories'], byNic.map(r => [`${r.code} ${r.k}`, R ? fmt(r.v) : fmtInt(r.v), fmtInt(r.ns)]));
 
-  // 4. rural / urban share over time
+  // 5. rural / urban: shares over time (ratios: one line per sector)
   const series = ['Rural', 'Urban'];
   const years = [...new Set(bySector.map(r => r.k))];
-  const secRows = years.map(k => ({ k, parts: Object.fromEntries(series.map(n => [n, bySector.find(r => r.k === k && r.s === n)?.v ?? 0])) }));
-  $('#cap-sector').textContent = `Rural vs urban: share of ${L}`;
-  if (bySector.some(r => (r.v ?? 0) < 0)) $('#chart-sector').innerHTML = '<p class="hint chart-empty">Shares are not shown because some values are negative.</p>';
-  else stackedShare($('#chart-sector'), secRows, series, { label });
-  dataTable($('#data-sector'), ['Year', ...series], secRows.map(r => [r.k, ...series.map(n => fmtInt(r.parts[n]))]));
+  if (R) {
+    const lrows = years.map(k => ({ k, vals: Object.fromEntries(series.map(n => [n, bySector.find(r => r.k === k && r.s === n)?.v ?? null])),
+      ns: Object.fromEntries(series.map(n => [n, bySector.find(r => r.k === k && r.s === n)?.ns ?? 0])) }));
+    $('#cap-sector').textContent = `Rural vs urban: ${L}`;
+    multiLine($('#chart-sector'), lrows, series, { label, fmt });
+    dataTable($('#data-sector'), ['Year', ...series], lrows.map(r => [r.k, ...series.map(n => fmt(r.vals[n]))]));
+  } else {
+    const secRows = years.map(k => ({ k, parts: Object.fromEntries(series.map(n => [n, bySector.find(r => r.k === k && r.s === n)?.v ?? 0])) }));
+    $('#cap-sector').textContent = `Rural vs urban: share of ${L}`;
+    if (bySector.some(r => (r.v ?? 0) < 0)) $('#chart-sector').innerHTML = '<p class="hint chart-empty">Shares are not shown because some values are negative.</p>';
+    else stackedShare($('#chart-sector'), secRows, series, { label });
+    dataTable($('#data-sector'), ['Year', ...series], secRows.map(r => [r.k, ...series.map(n => fmtInt(r.parts[n]))]));
+  }
 
-  // 5. size distribution
+  // 6. by factory size
   $('#cap-size').textContent = `By factory size (persons engaged), ${lastFy}: ${L}`;
-  columns($('#chart-size'), bySize, { label });
-  dataTable($('#data-size'), ['Persons engaged', label], bySize.map(r => [r.k, fmtInt(r.v)]));
+  columns($('#chart-size'), bySize, { label, fmt, shares: !R });
+  dataTable($('#data-size'), ['Persons engaged', label, 'Sampled factories'], bySize.map(r => [r.k, R ? fmt(r.v) : fmtInt(r.v), fmtInt(r.ns)]));
+  renderAnalysis();
 }
-function drawMap(byState, facState, lastY, lastFy, label, L, m) {
-  const perFactory = mapMode === 'factory' && m !== 'n' && m !== 'est';
-  $('#map-mode').hidden = m === 'n' || m === 'est';
-  $$('#map-mode button').forEach(b => b.classList.toggle('on', b.dataset.m === (perFactory ? 'factory' : 'total')));
-  $('#cap-map').textContent = perFactory ? `${label} per factory, by state, ${lastFy}` : `${label} by state, ${lastFy}`;
-  const val = new Map(byState.map(r => [r.code, r.v])), fac = new Map(facState.map(r => [r.code, r.n]));
+function drawMap(byState, facState, allState, lastY, lastFy, label, L, m, fmt) {
+  const isR = m.startsWith('r:'), canPF = m !== 'n' && m !== 'est' && !isR, canLQ = !!allState;
+  if (mapMode === 'lq' && !canLQ) mapMode = 'total';
+  const perFactory = mapMode === 'factory' && canPF, lq = mapMode === 'lq';
+  $('#map-mode').hidden = !canPF && !canLQ;
+  $('#map-mode [data-m="factory"]').hidden = !canPF; $('#map-mode [data-m="lq"]').hidden = !canLQ;
+  $$('#map-mode button').forEach(b => b.classList.toggle('on', b.dataset.m === (perFactory ? 'factory' : lq ? 'lq' : 'total')));
+  $('#cap-map').textContent = lq ? `Specialisation in the selected industries by state, ${lastFy} (location quotient of ${L})` : perFactory ? `${label} per factory, by state, ${lastFy}` : `${label} by state, ${lastFy}`;
+  const val = new Map(byState.map(r => [r.code, r.v])), fac = new Map(facState.map(r => [r.code, r.n])), nsm = new Map(byState.map(r => [r.code, r.ns]));
+  const allv = new Map((allState ?? []).map(r => [r.code, r.v]));
+  const SEL = byState.reduce((a, r) => a + (r.v ?? 0), 0), ALL = (allState ?? []).reduce((a, r) => a + (r.v ?? 0), 0);
   const sum = (codes, mp) => codes.some(c => mp.get(c) != null) ? codes.reduce((a, c) => a + (mp.get(c) ?? 0), 0) : null;
   const total = byState.reduce((a, r) => a + (r.v ?? 0), 0);
   // ASI codes changed during the period: Ladakh (37) is part of J&K (1) before 2019-20, and
@@ -895,21 +1111,30 @@ function drawMap(byState, facState, lastY, lastFy, label, L, m) {
     return { name, codes, paths: !ladakhSplit && g === jk ? [jk.d, la.d] : [g.d] };
   });
   regions.forEach(r => {
-    const v = sum(r.codes, val), n = sum(r.codes, fac);
-    r.v = perFactory ? (v != null && n ? v / n : null) : v;
-    r.raw = v; r.n = n;
+    const v = sum(r.codes, val), n = sum(r.codes, fac), a = sum(r.codes, allv);
+    r.v = lq ? (v != null && a > 0 && SEL > 0 ? (v / a) / (SEL / ALL) : null) : perFactory ? (v != null && n ? v / n : null) : v;
+    r.raw = v; r.n = n; r.ns = sum(r.codes, nsm);
+    if (isR) {   // a ratio cannot be added across codes: use the one code that has data
+      const have = r.codes.filter(c => val.get(c) != null);
+      r.v = have.length === 1 ? val.get(have[0]) : null;
+    }
   });
   const ranked = regions.filter(r => r.v != null).sort((a, b) => b.v - a.v);
   regions.forEach(r => {
     if (r.v == null) return;
-    r.lines = [perFactory ? `${label} per factory: ${fmtInt(r.v)}${Math.abs(r.v) >= 1e5 ? ` (${fmtCompact(r.v)})` : ''}` : `${label}: ${fmtInt(r.v)}${Math.abs(r.v) >= 1e5 ? ` (${fmtCompact(r.v)})` : ''}`,
+    const big = v => `${fmtInt(v)}${Math.abs(v) >= 1e5 ? ` (${fmtCompact(v)})` : ''}`;
+    r.lines = [lq ? `Location quotient: ${r.v.toFixed(2)} (${r.v >= 1 ? `${r.v.toFixed(1)}× the national share` : 'below the national share'})`
+      : isR ? `${label}: ${fmt(r.v)}` : perFactory ? `${label} per factory: ${big(r.v)}` : `${label}: ${big(r.v)}`,
       `Rank ${ranked.indexOf(r) + 1} of ${ranked.length}`];
-    if (!perFactory && total > 0 && r.v >= 0) r.lines.push(`Share of all states: ${(r.v / total * 100).toFixed(1)}%`);
+    if (lq) r.lines.push(`Selected industries: ${fmtCompact(r.raw)} of ${fmtCompact(sum(r.codes, allv))} in the state`);
+    if (!perFactory && !lq && !isR && total > 0 && r.v >= 0) r.lines.push(`Share of all states: ${(r.v / total * 100).toFixed(1)}%`);
     if (r.n && m !== 'est') r.lines.push(`Estimated factories: ${fmtInt(r.n)}`);
   });
-  indiaMap($('#chart-map'), GEO, regions, { label });
-  dataTable($('#data-map'), ['State', perFactory ? `${label} per factory` : label, 'Estimated factories'],
-    ranked.map(r => [r.name, fmtInt(r.v), fmtInt(r.n)]));
+  if (lq) indiaMap($('#chart-map'), GEO, regions, { label, fmt: v => v.toFixed(2), fixed: [0.5, 0.8, 1.25, 2], prefix: 'd',
+    classNames: ['under 0.5: far less specialised', '0.5 – 0.8', '0.8 – 1.25: about the national share', '1.25 – 2', '2 and above: highly specialised'] });
+  else indiaMap($('#chart-map'), GEO, regions, { label, fmt: isR ? fmt : fmtCompact });
+  dataTable($('#data-map'), ['State', lq ? 'Location quotient' : perFactory ? `${label} per factory` : label, 'Estimated factories', 'Sampled factories'],
+    ranked.map(r => [r.name, lq ? r.v.toFixed(2) : isR ? fmt(r.v) : fmtInt(r.v), fmtInt(r.n), fmtInt(r.ns)]));
 }
 
 let resizeT;
@@ -919,6 +1144,7 @@ addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(r
 function colTip(name) {
   const c = allCols(S.ds).find(x => x.name === name) || ALL_FACTORY_COLS[name] || Object.values(LINE_GROUPS).flat().find(x => x.name === name);
   if (c) return `<b>${name}</b>${esc(c.desc)}${S.mode === 'agg' && c.type === 'num' ? (S.weighted ? ' Weighted sum (Σ multiplier × value).' : ' Unweighted sum.') : ''}`;
+  if (RATIO[name]) return `<b>${name}</b>${esc(RATIO[name].desc)}${S.mode === 'agg' ? ' Ratio of weighted totals.' : ' For this factory.'}`;
   if (LABEL_DESC[name]) return `<b>${name}</b>${esc(LABEL_DESC[name])}`;
   return `<b>${esc(name)}</b>`;
 }
@@ -927,7 +1153,7 @@ function renderTable(el, rows, tips = true) {
   if (!rows.length) { el.innerHTML = '<tr><td>No rows match this selection.</td></tr>'; return; }
   const cols = Object.keys(rows[0]);
   el.innerHTML = `<thead><tr>${cols.map(c => `<th ${tips ? `data-tip="${esc(colTip(c))}"` : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>`
-    + rows.map((r, ri) => `<tr${ri < 30 ? ` class="in" style="--r:${ri}"` : ''}>${cols.map(c => { const [t, cls] = fmtCell(r[c]); return `<td class="${cls}" title="${esc(t)}">${esc(t)}</td>`; }).join('')}</tr>`).join('') + '</tbody>';
+    + rows.map((r, ri) => `<tr class="${ri < 30 ? 'in' : ''}${r.low_sample === 1 ? ' lowrow' : ''}"${ri < 30 ? ` style="--r:${ri}"` : ''}>${cols.map(c => { const [t, cls] = fmtCell(r[c]); return `<td class="${cls}" title="${esc(t)}">${esc(t)}</td>`; }).join('')}</tr>`).join('') + '</tbody>';
 }
 
 // --------------------------------------------------------------- downloads
@@ -954,6 +1180,7 @@ async function downloadCSV() {
   $('#btn-csv').disabled = true;
   try {
     await ensureFiles(neededFiles(), setStatus, setProgress);
+    await prepareDeflator();
     setBusy(true);
     let n = lastRun?.sql === sql ? lastRun.outRows : null;
     if (n == null) { setStatus('Counting rows…'); n = (await q(`SELECT COUNT(*) AS n FROM (${sql})`))[0].n; }
@@ -962,14 +1189,74 @@ async function downloadCSV() {
   } catch (e) { console.error(e); setStatus('Export failed: ' + e.message, true); }
   finally { $('#btn-csv').disabled = false; setBusy(false); }
 }
+// --------------------------------------------------------------- Stata .dta export
+// Variable labels come from the data dictionary; integer code columns get value labels (state names,
+// sectors, statuses, …) so Stata shows names while the data keep the codes.
+const VALUE_LABEL_SQL = {
+  year_id: 'SELECT year_id, fiscal_year FROM dim_year', state_code: 'SELECT state_code, state_name FROM dim_state',
+  sector_code: 'SELECT sector_code, sector_name FROM dim_sector', scheme_code: 'SELECT scheme_code, scheme_name FROM dim_scheme',
+  status_code: 'SELECT status_code, status_desc FROM dim_unit_status', org_type_code: 'SELECT org_type_code, org_type_desc FROM dim_organisation_type',
+  asset_type_code: 'SELECT asset_type_code, asset_type_desc FROM dim_fixed_asset_type', wc_item_code: 'SELECT wc_item_code, wc_item_desc FROM dim_working_capital_item',
+  emp_cat_code: 'SELECT emp_cat_code, emp_cat_desc FROM dim_employee_category',
+  iso_certified: "SELECT * FROM (VALUES (1, 'Yes'), (2, 'No')) t(a, b)", foreign_share_capital: "SELECT * FROM (VALUES (1, 'Yes'), (2, 'No')) t(a, b)",
+  low_sample: `SELECT * FROM (VALUES (0, '${MIN_N}+ sampled factories'), (1, 'fewer than ${MIN_N} sampled factories')) t(a, b)`,
+};
+function varLabel(n) {
+  const c = colSpec(S.ds, n), r = RATIO[n];
+  let l = r ? r.label : c ? c.label : (LABEL_DESC[n] ?? n);
+  if (S.mode === 'agg' && c && c.type === 'num') l += S.weighted ? ', weighted total' : ', sample total';
+  if (real() && (isMoney(c) || r?.unit === 'rs')) l += `, Rs. at ${fyOf(S.base)} prices`;
+  else if (isMoney(c) || r?.unit === 'rs') l += ', Rs.';
+  return l;
+}
+async function downloadDTA() {
+  if (!S.years.length) return;
+  const sql = buildSQL();
+  $('#btn-dta').disabled = true;
+  try {
+    await ensureFiles(neededFiles(), setStatus, setProgress);
+    await prepareDeflator();
+    setBusy(true);
+    let n = lastRun?.sql === sql ? lastRun.outRows : (await q(`SELECT COUNT(*) AS n FROM (${sql})`))[0].n;
+    if (n > 1_500_000 && !confirm(`This file will have ${fmtInt(n)} rows and may be several hundred MB. Your browser must hold it in memory. Continue?`)) { setStatus(''); return; }
+    setStatus('Preparing the Stata file…');
+    const tbl = await conn.query(sql);
+    const vars = [];
+    for (const field of tbl.schema.fields) {
+      const vec = tbl.getChild(field.name), t = String(field.type), N = tbl.numRows;
+      const kind = /^(Int|Uint)/.test(t) ? 'int' : /^(Float|Decimal)/.test(t) ? 'float' : 'str';
+      const values = new Array(N);
+      for (let i = 0; i < N; i++) {
+        const v = vec.get(i);
+        values[i] = v == null ? null : kind === 'str' ? String(v) : Number(v);
+      }
+      let valueLabels = null;
+      const vsql = VALUE_LABEL_SQL[field.name] ?? (field.name === 'line_no' && DATASETS[S.ds].lineDim ? `SELECT line_no, line_desc FROM ${DATASETS[S.ds].lineDim}` : null);
+      if (vsql && kind === 'int') {
+        const res = await conn.query(vsql);
+        const [a, b] = res.schema.fields.map(f => res.getChild(f.name));
+        valueLabels = new Map();
+        for (let i = 0; i < res.numRows; i++) if (a.get(i) != null) valueLabels.set(Number(a.get(i)), String(b.get(i) ?? ''));
+      }
+      vars.push({ name: field.name, label: varLabel(field.name), kind, values, valueLabels });
+    }
+    const bytes = writeDta(vars, { dataLabel: `ASI ${DATASETS[S.ds].title}, ${S.mode === 'agg' ? 'estimates' : 'unit level'}, ASI Explorer` });
+    const name = fileStem() + '.dta';
+    saveBlob(new Blob([bytes], { type: 'application/x-stata-dta' }), name);
+    setStatus(`Downloaded ${name} (${bytes.byteLength > 1e6 ? (bytes.byteLength / 1e6).toFixed(1) + ' MB' : Math.ceil(bytes.byteLength / 1e3) + ' KB'}, Stata 14+ format, with variable and value labels).`);
+  } catch (e) { console.error(e); setStatus('Export failed: ' + e.message, true); }
+  finally { $('#btn-dta').disabled = false; setBusy(false); }
+}
+
 function downloadCodebook() {
   const sql = buildSQL();
   const names = S.mode === 'agg'
-    ? [...groupableFor(S.ds).filter(g => S.groupBy.includes(g)), 'sample_rows', ...(S.ds === 'factory' ? ['est_factories'] : []), ...measurable(S.ds).filter(c => S.measures.includes(c.name)).map(c => c.name)]
-    : allCols(S.ds).filter(c => S.cols.includes(c.name)).map(c => c.name);
+    ? [...groupableFor(S.ds).filter(g => S.groupBy.includes(g)), 'sample_rows', ...(S.ds === 'factory' ? ['est_factories'] : ['sample_factories']), 'low_sample', ...measurable(S.ds).filter(c => S.measures.includes(c.name)).map(c => c.name), ...S.ratios]
+    : [...allCols(S.ds).filter(c => S.cols.includes(c.name)).map(c => c.name), ...S.ratios];
   const lines = [];
   for (const n of names) {
     const c = colSpec(S.ds, n);
+    if (RATIO[n]) { lines.push(`${n.padEnd(30)} ${RATIO[n].desc} [${S.mode === 'agg' ? 'ratio of ' + (S.weighted ? 'weighted ' : '') + 'totals' : 'per factory'}]`); continue; }
     lines.push(`${n.padEnd(30)} ${c ? c.desc : LABEL_DESC[n] ?? ''}${S.mode === 'agg' && c?.type === 'num' ? (S.weighted ? ' [weighted sum]' : ' [sum]') : ''}`);
     const ld = S.labels && c && c.type !== 'num' && labelDim(S.ds, n);
     if (ld) lines.push(`${ld[3].padEnd(30)} ${LABEL_DESC[ld[3]] ?? ''}`);
@@ -987,7 +1274,8 @@ ${lines.join('\n')}
 NOTES
 - (year_id, dsl) identifies a factory-year. dsl is NOT stable across years.
 - year_id is the ending year of the fiscal year (2024 = 2023-24).
-- Money values are in rupees as reported. Empty = not reported / not collected that year.
+- ${real() ? priceNote() + ' Price index: ' + DEFL.source : 'Money values are in current rupees as reported (not adjusted for inflation).'} Empty = not reported / not collected that year.
+- In aggregated files, low_sample = 1 marks groups resting on fewer than 10 sampled factories: treat them with caution.
 - Use the multiplier (sampling weight) for all-India estimates.
 - Line-item blocks contain subtotal rows; do not add them to their components.
 
@@ -1001,7 +1289,7 @@ ${shareLink()}
 }
 
 // --------------------------------------------------------------- share state
-const STATE_KEYS = ['ds', 'years', 'states', 'statuses', 'sectors', 'orgs', 'schemes', 'nicLevel', 'nics', 'cats', 'items', 'cols', 'measures', 'mode', 'groupBy', 'weighted', 'labels'];
+const STATE_KEYS = ['ds', 'years', 'states', 'statuses', 'sectors', 'orgs', 'schemes', 'nicLevel', 'nics', 'cats', 'items', 'cols', 'measures', 'mode', 'groupBy', 'weighted', 'labels', 'ratios', 'prices', 'base'];
 const encodeState = () => 'q=' + btoa(unescape(encodeURIComponent(JSON.stringify(Object.fromEntries(STATE_KEYS.map(k => [k, S[k]]))))));
 const shareLink = () => location.href.split('#')[0] + '#' + encodeState();
 function restoreState() {
@@ -1160,6 +1448,7 @@ document.addEventListener('mousemove', e => {
   const status = $('#engine-status');
   try {
     META = await (await fetch(DATA + 'meta.json')).json();
+    DEFL = await fetch(DATA + 'deflators.json').then(r => r.ok ? r.json() : null).catch(() => null);
   } catch (e) {
     status.className = 'engine error'; status.textContent = 'Could not load data/meta.json. Run export_web_data.py and serve the docs/ folder over HTTP.'; return;
   }

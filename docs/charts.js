@@ -40,7 +40,11 @@ export function niceTicks(min, max, n = 4) {
   return ticks;
 }
 const width = el => Math.max(260, Math.floor(el.clientWidth || el.parentElement?.clientWidth || 360));
-const tip = (title, ...lines) => esc(`<b>${esc(title)}</b>${lines.map(esc).join('<br>')}`);
+const tip = (title, ...lines) => esc(`<b>${esc(title)}</b>${lines.filter(Boolean).map(esc).join('<br>')}`);
+// marks resting on few sampled factories are faded and say so in their tooltip
+export const MIN_N = 10;
+const isLow = r => r && r.ns != null && r.ns < MIN_N;
+const lowLine = r => isLow(r) ? `⚠ Only ${r.ns} sampled factor${r.ns === 1 ? 'y' : 'ies'}: treat with caution` : (r?.ns != null ? `Sampled factories: ${fmtInt(r.ns)}` : '');
 const empty = (el, msg = 'No data for this selection.') => { el.innerHTML = `<p class="hint chart-empty">${esc(msg)}</p>`; };
 function barPathH(x0, x1, y, h, r) {   // rounded at the value end only
   const w = Math.abs(x1 - x0); r = Math.min(r, w, h / 2);
@@ -70,22 +74,22 @@ export function dataTable(el, head, rows) {
 
 // ------------------------------------------------------------------ 1. trend over years
 // mode: 'level' (area + line), 'growth' (year-on-year %, diverging columns), 'index' (first year = 100)
-export function trendChart(el, rows, { mode = 'level', label = '' } = {}) {
+export function trendChart(el, rows, { mode = 'level', label = '', fmt: fmtL = fmtCompact } = {}) {
   rows = rows.filter(r => r.v != null);
   if (!rows.length) return empty(el);
   if (rows.length < 2 && mode !== 'level') return empty(el, 'Pick two or more survey years to see growth or an index.');
   const W = width(el), H = 230, T = 14, B = 24, R = 64;
   let pts, fmt;
   if (mode === 'growth') {
-    pts = rows.slice(1).map((r, i) => ({ k: r.k, v: rows[i].v ? (r.v / rows[i].v - 1) * 100 : null, raw: r.v, prev: rows[i] }));
+    pts = rows.slice(1).map((r, i) => ({ k: r.k, v: rows[i].v ? (r.v / rows[i].v - 1) * 100 : null, raw: r.v, prev: rows[i], ns: r.ns }));
     fmt = v => fmtPct(v, Math.abs(v) < 10 ? 1 : 0);
   } else if (mode === 'index') {
     const base = rows[0].v;
-    pts = rows.map(r => ({ k: r.k, v: base ? (r.v / base) * 100 : null, raw: r.v }));
+    pts = rows.map(r => ({ k: r.k, v: base ? (r.v / base) * 100 : null, raw: r.v, ns: r.ns }));
     fmt = v => nf(v, 0);
   } else {
-    pts = rows.map((r, i) => ({ k: r.k, v: r.v, raw: r.v, prev: rows[i - 1] }));
-    fmt = fmtCompact;
+    pts = rows.map((r, i) => ({ k: r.k, v: r.v, raw: r.v, prev: rows[i - 1], ns: r.ns }));
+    fmt = fmtL;
   }
   const vals = pts.map(p => p.v).filter(v => v != null);
   if (!vals.length) return empty(el, 'Growth cannot be computed: a base year is zero.');
@@ -106,23 +110,24 @@ export function trendChart(el, rows, { mode = 'level', label = '' } = {}) {
     const bw = Math.min(30, band * 0.6);
     pts.forEach((p, i) => {
       if (p.v == null) return;
-      s += `<path class="col grow-y${p.v < 0 ? ' neg' : ''}" style="--i:${i}" d="${barPathV(cx(i) - bw / 2, bw, y(0), y(p.v), 4)}"/>`;
+      s += `<path class="col grow-y${p.v < 0 ? ' neg' : ''}${isLow(p) ? ' low' : ''}" style="--i:${i}" d="${barPathV(cx(i) - bw / 2, bw, y(0), y(p.v), 4)}"/>`;
     });
   } else {
     const xy = pts.map((p, i) => [cx(i), y(p.v)]);
     const line = xy.map(([a, b], i) => `${i ? 'L' : 'M'}${a},${b}`).join('');
     if (mode === 'level' && pts.length > 1) s += `<path class="area" d="${line}L${xy[xy.length - 1][0]},${y(Math.max(0, y0t))}L${xy[0][0]},${y(Math.max(0, y0t))}Z"/>`;
     if (pts.length > 1) s += `<path class="line draw" pathLength="1" d="${line}"/>`;
-    xy.forEach(([a, b], i) => { s += `<circle class="dot" style="--i:${i}" cx="${a}" cy="${b}" r="4"/>`; });
+    xy.forEach(([a, b], i) => { s += `<circle class="dot${isLow(pts[i]) ? ' low' : ''}" style="--i:${i}" cx="${a}" cy="${b}" r="4"/>`; });
     const [ex, ey] = xy[xy.length - 1];   // value at the end of the line
     s += `<text class="endlabel" x="${ex + 9}" y="${ey + 4}">${esc(fmt(pts[pts.length - 1].v))}</text>`;
   }
   // hover bands: crosshair + one tooltip per year
   pts.forEach((p, i) => {
     const lines = [];
-    if (mode === 'growth') lines.push(`Change vs ${p.prev.k}: ${fmtPct(p.v)}`, `${label}: ${fmtCompact(p.raw)} (was ${fmtCompact(p.prev.v)})`);
-    else if (mode === 'index') lines.push(`Index: ${nf(p.v, 1)} (${rows[0].k} = 100)`, `${label}: ${fmtCompact(p.raw)}`);
-    else { lines.push(`${label}: ${fmtInt(p.v)}${Math.abs(p.v) >= 1e5 ? ` (${fmtCompact(p.v)})` : ''}`); if (p.prev?.v) lines.push(`Change vs ${p.prev.k}: ${fmtPct((p.v / p.prev.v - 1) * 100)}`); }
+    if (mode === 'growth') lines.push(`Change vs ${p.prev.k}: ${fmtPct(p.v)}`, `${label}: ${fmtL(p.raw)} (was ${fmtL(p.prev.v)})`);
+    else if (mode === 'index') lines.push(`Index: ${nf(p.v, 1)} (${rows[0].k} = 100)`, `${label}: ${fmtL(p.raw)}`);
+    else { lines.push(fmtL === fmtCompact ? `${label}: ${fmtInt(p.v)}${Math.abs(p.v) >= 1e5 ? ` (${fmtCompact(p.v)})` : ''}` : `${label}: ${fmtL(p.v)}`); if (p.prev?.v) lines.push(`Change vs ${p.prev.k}: ${fmtPct((p.v / p.prev.v - 1) * 100)}`); }
+    lines.push(lowLine(p));
     s += `<g class="band" data-tip="${tip(p.k, ...lines)}"><rect class="hit" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/>
       <line class="xhair" x1="${cx(i)}" x2="${cx(i)}" y1="${T}" y2="${H - B}"/></g>`;
   });
@@ -130,24 +135,24 @@ export function trendChart(el, rows, { mode = 'level', label = '' } = {}) {
 }
 
 // ------------------------------------------------------------------ 2. ranked horizontal bars
-export function rankBars(el, rows, { label = '', total = null, max = 10 } = {}) {
+export function rankBars(el, rows, { label = '', total = null, max = 10, fmt = fmtCompact, extra = () => [] } = {}) {
   rows = rows.filter(r => r.v != null).slice(0, max);
   if (!rows.length) return empty(el);
   const W = width(el), rowH = 24, barH = 14, T = 2, B = 22, H = T + rows.length * rowH + B;
   const LW = Math.min(170, Math.max(90, W * 0.34));
   const vals = rows.map(r => r.v), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
-  const endW = Math.max(...rows.map(r => textW(fmtCompact(r.v)))) + 10;   // room for the value at the tip
+  const endW = Math.max(...rows.map(r => textW(fmt(r.v)))) + 10;   // room for the value at the tip
   const ticks = niceTicks(lo, hi, 3), t0 = ticks[0], t1 = ticks[ticks.length - 1];
   const x = v => LW + (v - t0) / (t1 - t0) * (W - LW - endW);
   let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(label)}">`;
-  for (const t of ticks) s += `<line class="grid${t === 0 ? ' base' : ''}" x1="${x(t)}" x2="${x(t)}" y1="${T}" y2="${H - B + 4}"/><text class="tick" x="${x(t)}" y="${H - 5}" text-anchor="middle">${esc(fmtCompact(t))}</text>`;
+  for (const t of ticks) s += `<line class="grid${t === 0 ? ' base' : ''}" x1="${x(t)}" x2="${x(t)}" y1="${T}" y2="${H - B + 4}"/><text class="tick" x="${x(t)}" y="${H - 5}" text-anchor="middle">${esc(fmt(t))}</text>`;
   rows.forEach((r, i) => {
     const yy = T + i * rowH, name = String(r.k ?? '–'), x1 = x(r.v);
     const share = total ? ` · ${fmtShare(r.v / total)} of total` : '';
-    s += `<g data-tip="${tip(name, `${label}: ${fmtInt(r.v)}${share}`)}"><rect class="hit" x="0" y="${yy}" width="${W}" height="${rowH}"/>
+    s += `<g data-tip="${tip(name, fmt === fmtCompact ? `${label}: ${fmtInt(r.v)}${share}` : `${label}: ${fmt(r.v)}`, ...extra(r), lowLine(r))}"><rect class="hit" x="0" y="${yy}" width="${W}" height="${rowH}"/>
       <text class="cat" x="${LW - 8}" y="${yy + rowH / 2 + 4}" text-anchor="end">${esc(truncate(name, LW - 12))}</text>
-      <path class="bar grow-x${r.v < 0 ? ' neg' : ''}" style="--i:${i}" d="${barPathH(x(0), x1, yy + (rowH - barH) / 2, barH, 4)}"/>
-      <text class="val" x="${r.v < 0 ? x(0) + 5 : x1 + 5}" y="${yy + rowH / 2 + 4}">${esc(fmtCompact(r.v))}</text></g>`;
+      <path class="bar grow-x${r.v < 0 ? ' neg' : ''}${isLow(r) ? ' low' : ''}" style="--i:${i}" d="${barPathH(x(0), x1, yy + (rowH - barH) / 2, barH, 4)}"/>
+      <text class="val" x="${r.v < 0 ? x(0) + 5 : x1 + 5}" y="${yy + rowH / 2 + 4}">${esc(fmt(r.v))}${isLow(r) ? ' ⚠' : ''}</text></g>`;
   });
   el.innerHTML = s + '</svg>';
 }
@@ -207,11 +212,11 @@ export function stackedShare(el, rows, series, { label = '' } = {}) {
 }
 
 // ------------------------------------------------------------------ 5. ordered categories (columns)
-export function columns(el, rows, { label = '' } = {}) {
+export function columns(el, rows, { label = '', fmt = fmtCompact, shares = true } = {}) {
   rows = rows.filter(r => r.v != null);
   if (!rows.length) return empty(el);
   const W = width(el), H = 210, T = 16, B = 24, R = 6;
-  const vals = rows.map(r => r.v), ax = yAxis(Math.min(0, ...vals), Math.max(0, ...vals), 4, fmtCompact);
+  const vals = rows.map(r => r.v), ax = yAxis(Math.min(0, ...vals), Math.max(0, ...vals), 4, fmt);
   const L = ax.left, t0 = ax.ticks[0], t1 = ax.ticks[ax.ticks.length - 1];
   const y = v => T + (1 - (v - t0) / (t1 - t0)) * (H - T - B);
   const band = (W - L - R) / rows.length, bw = Math.min(40, band - 6), total = vals.reduce((a, v) => a + Math.max(0, v), 0);
@@ -219,9 +224,10 @@ export function columns(el, rows, { label = '' } = {}) {
   ax.ticks.forEach((t, i) => { s += `<line class="grid${t === 0 ? ' base' : ''}" x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}"/><text class="tick" x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${esc(ax.labels[i])}</text>`; });
   rows.forEach((r, i) => {
     const cx = L + band * i + band / 2;
-    const share = total > 0 && r.v >= 0 ? fmtShare(r.v / total) : '';
-    s += `<g data-tip="${tip(r.k, `${label}: ${fmtInt(r.v)}`, share ? `Share: ${share}` : '')}"><rect class="hit" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/>
-      <path class="col grow-y${r.v < 0 ? ' neg' : ''}" style="--i:${i}" d="${barPathV(cx - bw / 2, bw, y(0), y(r.v), 4)}"/>
+    const share = shares && total > 0 && r.v >= 0 ? fmtShare(r.v / total) : '';
+    s += `<g data-tip="${tip(r.k, `${label}: ${fmt === fmtCompact ? fmtInt(r.v) : fmt(r.v)}`, share ? `Share: ${share}` : '', lowLine(r))}"><rect class="hit" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/>
+      <path class="col grow-y${r.v < 0 ? ' neg' : ''}${isLow(r) ? ' low' : ''}" style="--i:${i}" d="${barPathV(cx - bw / 2, bw, y(0), y(r.v), 4)}"/>
+      ${!shares && textW(fmt(r.v)) < band ? `<text class="val" x="${cx}" y="${y(Math.max(0, r.v)) - 5}" text-anchor="middle">${esc(fmt(r.v))}</text>` : ''}
       ${share && textW(share) < band ? `<text class="val" x="${cx}" y="${y(Math.max(0, r.v)) - 5}" text-anchor="middle">${share}</text>` : ''}
       <text class="tick" x="${cx}" y="${H - 6}" text-anchor="middle">${esc(truncate(String(r.k), band))}</text></g>`;
   });
@@ -232,24 +238,121 @@ export function columns(el, rows, { label = '' } = {}) {
 // geo: {width, height, states:[{name, codes, d}]}; regions: [{name, paths:[d], v, lines:[tooltip lines]}]
 // Five classes with equal numbers of states (quantiles): state totals are very skewed, so equal-width
 // classes would paint almost every state the palest shade.
-export function indiaMap(el, geo, regions, { label = '', fmt = fmtCompact } = {}) {
+export function indiaMap(el, geo, regions, { label = '', fmt = fmtCompact, fixed = null, prefix = 'm', classNames = null } = {}) {
   const vals = regions.map(r => r.v).filter(v => v != null && isFinite(v)).sort((a, b) => a - b);
   if (!vals.length) return empty(el);
   const q = p => vals[Math.min(vals.length - 1, Math.floor(p * vals.length))];
-  const breaks = [...new Set([0.2, 0.4, 0.6, 0.8].map(q))].filter(b => b > vals[0]);
+  const breaks = fixed ?? [...new Set([0.2, 0.4, 0.6, 0.8].map(q))].filter(b => b > vals[0]);
   const cls = v => breaks.filter(b => v >= b).length;
   const W0 = width(el), H = Math.min(Math.round(W0 * geo.height / geo.width), 470), W = Math.round(H * geo.width / geo.height);
   let s = `<svg class="map" viewBox="0 0 ${geo.width} ${geo.height}" width="${W}" height="${H}" role="img" aria-label="Map of India: ${esc(label)} by state">`;
   regions.forEach((r, i) => {
-    const c = r.v == null || !isFinite(r.v) ? 'nodata' : `m${cls(r.v) + 1}`;
-    s += `<g class="region ${c}" style="--i:${i % 12}" data-tip="${tip(r.name, ...(r.v == null ? ['No data in this selection'] : r.lines))}">${r.paths.map(d => `<path d="${d}"/>`).join('')}</g>`;
+    const c = r.v == null || !isFinite(r.v) ? 'nodata' : `${prefix}${cls(r.v) + 1}${isLow(r) ? ' low' : ''}`;
+    s += `<g class="region ${c}" style="--i:${i % 12}" data-tip="${tip(r.name, ...(r.v == null ? ['No data in this selection'] : [...r.lines, lowLine(r)]))}">${r.paths.map(d => `<path d="${d}"/>`).join('')}</g>`;
   });
   s += '</svg>';
-  const edges = [vals[0], ...breaks, vals[vals.length - 1]];
+  const edges = fixed ? [null, ...fixed, null] : [vals[0], ...breaks, vals[vals.length - 1]];
   const legend = edges.slice(0, -1).map((lo, i) => {
     const hi = edges[i + 1], n = regions.filter(r => r.v != null && cls(r.v) === i).length;
-    return `<li><i class="m${i + 1}"></i>${esc(fmt(lo))} – ${esc(fmt(hi))}<span>${n} state${n === 1 ? '' : 's'}</span></li>`;
+    const txt = classNames?.[i] ?? (lo == null ? `below ${fmt(hi)}` : hi == null ? `${fmt(lo)} and above` : `${fmt(lo)} – ${fmt(hi)}`);
+    return `<li><i class="${prefix}${i + 1}"></i>${esc(txt)}<span>${n} state${n === 1 ? '' : 's'}</span></li>`;
   }).join('');
+  const nlow = regions.filter(isLow).length;
   const nod = regions.filter(r => r.v == null).length;
-  el.innerHTML = `<div class="map-wrap">${s}<ul class="legend map-legend">${legend}${nod ? `<li><i class="nodata"></i>No data<span>${nod}</span></li>` : ''}</ul></div>`;
+  el.innerHTML = `<div class="map-wrap">${s}<ul class="legend map-legend">${legend}${nod ? `<li><i class="nodata"></i>No data<span>${nod}</span></li>` : ''}${nlow ? `<li><i class="lowkey"></i>Faded: under ${MIN_N} sampled factories<span>${nlow}</span></li>` : ''}</ul></div>`;
+}
+
+
+// ------------------------------------------------------------------ 7. a few series over the years (lines)
+// rows: [{k: year label, vals: {series: v}, ns: {series: n}}]
+export function multiLine(el, rows, series, { label = '', fmt = fmtCompact } = {}) {
+  rows = rows.filter(r => series.some(n => r.vals[n] != null));
+  if (!rows.length) return empty(el);
+  const W = width(el), H = 210, T = 10, B = 24, R = 70;
+  const vals = rows.flatMap(r => series.map(n => r.vals[n])).filter(v => v != null);
+  const ax = yAxis(Math.min(0, ...vals), Math.max(0, ...vals), 4, fmt);
+  const L = ax.left, t0 = ax.ticks[0], t1 = ax.ticks[ax.ticks.length - 1];
+  const y = v => T + (1 - (v - t0) / (t1 - t0)) * (H - T - B);
+  const band = (W - L - R) / rows.length, cx = i => L + band * i + band / 2;
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(label)}">`;
+  ax.ticks.forEach((t, i) => { s += `<line class="grid${t === 0 ? ' base' : ''}" x1="${L}" x2="${W - R + 8}" y1="${y(t)}" y2="${y(t)}"/><text class="tick" x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${esc(ax.labels[i])}</text>`; });
+  const every = Math.ceil(textW('’22–23') / (band - 4));
+  rows.forEach((r, i) => { if (i % every === 0 || i === rows.length - 1) s += `<text class="tick" x="${cx(i)}" y="${H - 6}" text-anchor="middle">${esc(shortFy(r.k))}</text>`; });
+  const ends = [];
+  series.forEach((n, j) => {
+    const xy = rows.map((r, i) => r.vals[n] == null ? null : [cx(i), y(r.vals[n]), i]).filter(Boolean);
+    if (!xy.length) return;
+    s += `<path class="line draw sline s${j + 1}" pathLength="1" d="${xy.map(([a, b], i) => `${i ? 'L' : 'M'}${a},${b}`).join('')}"/>`;
+    xy.forEach(([a, b, i]) => { s += `<circle class="dot sdot s${j + 1}${(rows[i].ns?.[n] ?? MIN_N) < MIN_N ? ' low' : ''}" style="--i:${i}" cx="${a}" cy="${b}" r="3.5"/>`; });
+    const [ex, ey] = xy[xy.length - 1];
+    ends.push({ n, j, ex, ey });
+  });
+  ends.sort((a, b) => a.ey - b.ey).forEach((e, i, arr) => { if (i && e.ey - arr[i - 1].ey < 13) e.ey = arr[i - 1].ey + 13; });
+  ends.forEach(e => { s += `<text class="endlabel" x="${e.ex + 8}" y="${e.ey + 4}">${esc(e.n)}</text>`; });
+  rows.forEach((r, i) => {
+    const lines = series.map(n => `${n}: ${r.vals[n] == null ? '–' : fmt(r.vals[n])}${(r.ns?.[n] ?? MIN_N) < MIN_N ? ` ⚠ only ${r.ns[n]} sampled factories` : ''}`);
+    s += `<g class="band" data-tip="${tip(r.k, ...lines)}"><rect class="hit" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/><line class="xhair" x1="${cx(i)}" x2="${cx(i)}" y1="${T}" y2="${H - B}"/></g>`;
+  });
+  el.innerHTML = s + '</svg>';
+}
+
+// ------------------------------------------------------------------ 8. spread across factories (percentile bands)
+// rows: [{k, p10, p25, p50, p75, p90, ns}]. Switches to a log scale when the spread is very wide.
+export function bandChart(el, rows, { label = '', fmt = fmtCompact } = {}) {
+  rows = rows.filter(r => r.p50 != null);
+  if (!rows.length) return empty(el);
+  const all = rows.flatMap(r => [r.p10, r.p90]);
+  const lo0 = Math.min(...all), hi0 = Math.max(...all);
+  const log = lo0 > 0 && hi0 / lo0 >= 30;
+  const W = width(el), H = 240, T = 12, B = 24, R = 64;
+  let ticks, labels, y, L;
+  if (log) {
+    const a = Math.floor(Math.log10(lo0)), b = Math.ceil(Math.log10(hi0));
+    ticks = []; for (let e = a; e <= b; e++) ticks.push(10 ** e);
+    if (ticks.length < 4) ticks = ticks.flatMap(t => [t, 3 * t]).filter(t => t <= 10 ** b);
+    labels = ticks.map(fmt); L = Math.ceil(Math.max(...labels.map(l => textW(l)))) + 12;
+    const l0 = Math.log10(ticks[0]), l1 = Math.log10(ticks[ticks.length - 1]);
+    y = v => T + (1 - (Math.log10(Math.max(v, ticks[0])) - l0) / (l1 - l0)) * (H - T - B);
+  } else {
+    const ax = yAxis(Math.min(0, lo0), Math.max(0, hi0), 4, fmt);
+    ticks = ax.ticks; labels = ax.labels; L = ax.left;
+    y = v => T + (1 - (v - ticks[0]) / (ticks[ticks.length - 1] - ticks[0])) * (H - T - B);
+  }
+  const band = (W - L - R) / rows.length, cx = i => L + band * i + band / 2, bw = Math.min(26, band * 0.5);
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(label)}: percentiles across factories">`;
+  ticks.forEach((t, i) => { s += `<line class="grid" x1="${L}" x2="${W - R + 8}" y1="${y(t)}" y2="${y(t)}"/><text class="tick" x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${esc(labels[i])}</text>`; });
+  const every = Math.ceil(textW('’22–23') / (band - 4));
+  rows.forEach((r, i) => {
+    const x = cx(i);
+    if (i % every === 0 || i === rows.length - 1) s += `<text class="tick" x="${x}" y="${H - 6}" text-anchor="middle">${esc(shortFy(r.k))}</text>`;
+    s += `<g class="box grow-y${isLow(r) ? ' low' : ''}" style="--i:${i}" data-tip="${tip(r.k, `90th percentile: ${fmt(r.p90)}`, `75th: ${fmt(r.p75)}`, `Median: ${fmt(r.p50)}`, `25th: ${fmt(r.p25)}`, `10th: ${fmt(r.p10)}`, lowLine(r))}">
+      <rect class="hit" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/>
+      <rect class="whisk" x="${x - bw / 2}" y="${y(r.p90)}" width="${bw}" height="${Math.max(1, y(r.p10) - y(r.p90))}" rx="3"/>
+      <rect class="iqr" x="${x - bw / 2}" y="${y(r.p75)}" width="${bw}" height="${Math.max(1, y(r.p25) - y(r.p75))}" rx="3"/>
+      <line class="med" x1="${x - bw / 2 - 3}" x2="${x + bw / 2 + 3}" y1="${y(r.p50)}" y2="${y(r.p50)}"/></g>`;
+  });
+  const last = rows[rows.length - 1];
+  s += `<text class="endlabel" x="${cx(rows.length - 1) + bw / 2 + 8}" y="${y(last.p50) + 4}">median ${esc(fmt(last.p50))}</text>`;
+  el.innerHTML = s + `</svg><ul class="legend legend-row"><li><i class="iqrkey"></i>Middle half of factories (25th–75th percentile)</li><li><i class="whiskkey"></i>10th–90th percentile</li><li><i class="medkey"></i>Median</li>${log ? '<li><span>Log scale: each gridline is a multiple of the one below</span></li>' : ''}</ul>`;
+}
+
+// ------------------------------------------------------------------ 9. shares side by side (grouped columns)
+// cats: [{k, vals: {series: share 0..1}}]
+export function groupedShares(el, cats, series, { label = '' } = {}) {
+  if (!cats.length) return empty(el);
+  const W = width(el), H = 220, T = 16, B = 24, R = 6;
+  const hi = Math.max(...cats.flatMap(c => series.map(n => c.vals[n] ?? 0))) * 100;
+  const ax = yAxis(0, Math.max(10, hi), 4, v => `${nf(v, 0)}%`);
+  const L = ax.left, t1 = ax.ticks[ax.ticks.length - 1];
+  const y = v => T + (1 - v / t1) * (H - T - B);
+  const band = (W - L - R) / cats.length, gw = Math.min(54, band - 8), bw = (gw - 2 * (series.length - 1)) / series.length;
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(label)}">`;
+  ax.ticks.forEach((t, i) => { s += `<line class="grid${t === 0 ? ' base' : ''}" x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}"/><text class="tick" x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${esc(ax.labels[i])}</text>`; });
+  cats.forEach((c, i) => {
+    const x0 = L + band * i + (band - gw) / 2;
+    s += `<g data-tip="${tip(`${c.k} persons engaged`, ...series.map(n => `${n}: ${fmtShare(c.vals[n] ?? 0)}`))}"><rect class="hit" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/>`;
+    series.forEach((n, j) => { const v = (c.vals[n] ?? 0) * 100; s += `<path class="col grow-y s${j + 1}" style="--i:${i}" d="${barPathV(x0 + j * (bw + 2), bw, y(0), y(v), 3)}"/>`; });
+    s += `<text class="tick" x="${L + band * i + band / 2}" y="${H - 6}" text-anchor="middle">${esc(truncate(c.k, band))}</text></g>`;
+  });
+  el.innerHTML = s + `</svg><ul class="legend legend-row">${series.map((n, j) => `<li><i class="s${j + 1}"></i>${esc(n)}</li>`).join('')}</ul>`;
 }

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ASI Explorer: Annual Survey of Industries, India 2015-16 to 2023-24</title>
 <meta name="description" content="Query nine years of Annual Survey of Industries unit-level data in the browser and download CSV.">
-<link rel="stylesheet" href="style.css?v=13">
+<link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
 <header class="top">
@@ -92,6 +92,19 @@
         <div id="agg-warn" class="warn" hidden></div>
       </div>
       <label class="check"><input type="checkbox" id="labels" checked> Add readable names next to codes (e.g. <code>state_name</code> next to <code>state_code</code>)</label>
+      <div class="prices">
+        <label class="sub" for="prices">Money values</label>
+        <div class="price-row">
+          <select id="prices">
+            <option value="nominal">Current prices (as reported)</option>
+            <option value="wpi_ind">Constant prices: WPI of each industry (NIC 2-digit)</option>
+            <option value="wpi_mfg">Constant prices: WPI manufactured products</option>
+            <option value="wpi_all">Constant prices: WPI all commodities</option>
+          </select>
+          <span id="price-base-wrap" hidden>at <select id="price-base"></select> prices</span>
+        </div>
+        <p class="hint">Without deflating, growth in rupee values over 2015–2024 is mostly inflation. Constant prices divide every rupee value by the Wholesale Price Index (base 2011-12, Office of the Economic Adviser) for its year, rescaled to the base year you pick. <em>WPI of each industry</em> uses the price index of the factory's own NIC division.</p>
+      </div>
     </div>
 
     <div class="step">
@@ -110,6 +123,7 @@
         <div class="actions">
           <button id="btn-run" class="primary" disabled>Preview</button>
           <button id="btn-csv" disabled>Download CSV</button>
+          <button id="btn-dta" disabled data-tip="Stata 14+ file with variable labels and value labels (state names, sectors, years…)">Download .dta</button>
           <button id="btn-codebook" class="ghost">Codebook</button>
           <button id="btn-share" class="ghost">Copy link</button>
         </div>
@@ -118,6 +132,7 @@
       </div>
 
       <div id="kpis" class="kpis"></div>
+      <div id="sample-warn" class="warn" hidden></div>
 
       <div id="charts-wrap" hidden>
         <div class="chart-head">
@@ -140,6 +155,7 @@
               <div class="mini-seg" id="map-mode" role="group" aria-label="Map view">
                 <button data-m="total" class="on" data-tip="Weighted total for each state">Total</button>
                 <button data-m="factory" data-tip="Weighted total divided by the estimated number of factories in the state">Per factory</button>
+                <button data-m="lq" hidden data-tip="Location quotient: the state's share of the selected industries in its own total, divided by the same share for India. Above 1 = the state specialises in these industries.">Specialisation</button>
               </div></div>
             <div id="chart-map" class="chart"></div><div id="data-map"></div>
             <p class="map-source">Boundaries: <a href="https://github.com/datameet/maps" target="_blank" rel="noopener">DataMeet</a> (CC BY 4.0), simplified; state borders as of 2020. Small territories (Chandigarh, Delhi, Puducherry, Lakshadweep, DNH &amp; DD) are tiny on the map: see <em>Data</em>.</p>
@@ -148,6 +164,17 @@
           <figure><figcaption id="cap-mix">Industry mix</figcaption><div id="chart-mix" class="chart"></div><div id="data-mix"></div></figure>
           <figure><figcaption id="cap-sector">Rural vs urban</figcaption><div id="chart-sector" class="chart"></div><div id="data-sector"></div></figure>
           <figure><figcaption id="cap-size">By factory size</figcaption><div id="chart-size" class="chart"></div><div id="data-size"></div></figure>
+        </div>
+        <div id="dist-wrap" hidden>
+          <div class="chart-head"><h3>Distribution and concentration</h3></div>
+          <p class="hint" id="dist-note"></p>
+          <div class="charts">
+            <figure class="wide"><figcaption id="cap-dist">Spread across factories</figcaption><div id="chart-dist" class="chart"></div><div id="data-dist"></div></figure>
+            <figure><figcaption id="cap-mm">By factory size</figcaption><div id="chart-mm" class="chart"></div><div id="data-mm"></div>
+              <p class="map-source">Many small factories, few jobs and little value added at the bottom; a thin middle; most output in the largest units: the <em>missing middle</em> of Indian manufacturing.</p></figure>
+            <figure><figcaption id="cap-conc">Concentration</figcaption><div id="chart-conc" class="chart"></div><div id="data-conc"></div>
+              <p class="map-source">Measured across factories (plants), not firms. Each sampled factory stands for <em>multiplier</em> similar factories, so the top-4 share and the HHI are approximations.</p></figure>
+          </div>
         </div>
       </div>
 
@@ -244,11 +271,12 @@
   <p>Data: <strong>Annual Survey of Industries 2015-16 to 2023-24, unit-level data, National Statistics Office (NSO), Ministry of Statistics and Programme Implementation (MoSPI), Government of India.</strong> MoSPI owns the data, and it remains subject to MoSPI's terms of use. This site is not an official MoSPI product.</p>
   <p>Please cite the source above. If this explorer helped, you can also cite <em>Ranjan, H. ASI Explorer: harmonised ASI database and interactive explorer, <a href="https://github.com/Harsh54pro/asi-explorer" target="_blank" rel="noopener">github.com/Harsh54pro/asi-explorer</a></em>. Documentation is in the <a href="https://github.com/Harsh54pro/asi-explorer/wiki" target="_blank" rel="noopener">project wiki</a>.</p>
   <p>State map: boundaries from <a href="https://github.com/datameet/maps" target="_blank" rel="noopener">DataMeet India</a> (CC BY 4.0), simplified; borders as of 2020, with Jammu &amp; Kashmir and Ladakh as on the Survey of India map.</p>
+  <p>Constant prices: Wholesale Price Index (base 2011-12 = 100), financial-year averages from the <a href="https://eaindustry.nic.in" target="_blank" rel="noopener">Office of the Economic Adviser, DPIIT</a>. Each NIC division uses the WPI of its product group (food products, textiles, basic metals, …; mineral oils for coke and refined petroleum; electricity for NIC 35); other divisions use the index for all manufactured products.</p>
   <p>The code and documentation are released under the <a href="https://github.com/Harsh54pro/asi-explorer/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>. The license does not cover the ASI data.</p>
   <p class="hint" id="about-built"></p>
 </main>
 
 <div id="tooltip" class="tooltip" hidden></div>
-<script type="module" src="app.js?v=13"></script>
+<script type="module" src="app.js?v=14"></script>
 </body>
 </html>

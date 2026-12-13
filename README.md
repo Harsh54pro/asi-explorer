@@ -28,6 +28,7 @@ Everything runs in the browser, so no server or install is needed.
 | `export_web_data.py` | Exports the database to Parquet files in `docs/data/` for the web explorer |
 | `docs/` | The web explorer (GitHub Pages site): `index.html`, `app.js`, `style.css`, `data/` |
 | `make_india_map.py` | Builds `docs/data/india_states.json`, the simplified state map, from DataMeet's boundary shapefile |
+| `make_deflators.py` | Builds `docs/data/deflators.json` (WPI by financial year, all-commodity, manufactured products and per NIC division) from the OEA index file |
 | `serve_local.py` | Serves `docs/` on http://localhost:8000 to preview the explorer locally |
 | `ROADMAP.md` | Planned features for economics users (ratios, deflators, India map, Stata export, …) |
 
@@ -156,6 +157,10 @@ and, if this database or explorer helped, this project:
 The state map in the explorer uses [DataMeet India state boundaries](https://github.com/datameet/maps)
 (`States/Admin2`, CC BY 4.0), simplified by `make_india_map.py`. Borders are as of 2020; the boundaries of
 Jammu & Kashmir and Ladakh follow the Survey of India map.
+
+Constant-price values use the Wholesale Price Index (base 2011-12 = 100), financial-year averages published
+by the Office of the Economic Adviser, Department for Promotion of Industry and Internal Trade
+(https://eaindustry.nic.in), mapped to NIC 2-digit divisions by `make_deflators.py`.
 
 ## License
 
