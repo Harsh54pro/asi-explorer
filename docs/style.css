@@ -210,3 +210,59 @@ table.plain th, table.plain td { border: 1px solid var(--border); padding: 5px 9
 .dict-sec h3 { margin: 0 0 6px; }
 .dict-sec table { width: 100%; }
 .dict-sec td:first-child { font-family: ui-monospace, Consolas, monospace; white-space: nowrap; }
+
+/* ===================================================================== motion
+   Every animation has a job: show where something came from, what changed,
+   or that work is in progress. All of it is switched off for people who ask
+   their system for reduced motion. */
+@keyframes fadeUp   { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes fadeIn   { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pop      { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes growY    { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes growX    { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes flash    { from { background: var(--accent-soft); } to { background: transparent; } }
+@keyframes slide    { from { left: -40%; } to { left: 100%; } }
+@keyframes shimmer  { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* page load: panels arrive in reading order */
+.step, .summary-card { animation: fadeUp .45s cubic-bezier(.2,.7,.2,1) both; }
+.builder .step:nth-child(1) { animation-delay: .00s; }
+.builder .step:nth-child(2) { animation-delay: .05s; }
+.builder .step:nth-child(3) { animation-delay: .10s; }
+.builder .step:nth-child(4) { animation-delay: .15s; }
+.builder .step:nth-child(5) { animation-delay: .20s; }
+.builder .step:nth-child(6) { animation-delay: .25s; }
+.tab-panel.enter { animation: fadeIn .25s ease both; }
+
+/* engine start-up banner */
+.engine.loading { background: linear-gradient(90deg, var(--accent-soft) 0%, var(--surface-1) 50%, var(--accent-soft) 100%);
+  background-size: 200% 100%; animation: shimmer 2.2s linear infinite; }
+
+/* interactive feedback */
+.card, .chip, .seg button, .actions button, .example, .ms-btn { transition: transform .15s ease, border-color .15s ease, background-color .15s ease, box-shadow .15s ease; }
+.card:hover { transform: translateY(-2px); box-shadow: 0 4px 14px rgba(0,0,0,.08); }
+.card:active, .chip:active, .actions button:active:not(:disabled), .seg button:active { transform: scale(.97); }
+.ms-panel:not([hidden]) { animation: pop .16s ease-out; transform-origin: top left; }
+.colgroup .collist { animation: fadeIn .2s ease; }
+.summary.flash { animation: flash .9s ease-out; border-radius: 6px; }
+.status { transition: color .2s ease; }
+
+/* progress: determinate while downloading, sliding stripe while querying */
+.progress { position: relative; height: 4px; border-radius: 4px; background: var(--surface-2); overflow: hidden; margin-top: 10px; }
+.progress i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent); border-radius: 4px; transition: width .2s ease; }
+.progress.busy i { width: 40%; animation: slide 1.1s ease-in-out infinite; }
+
+/* results arrive */
+.kpi { animation: fadeUp .4s ease both; animation-delay: calc(var(--i, 0) * 70ms); }
+#charts-wrap:not([hidden]), #preview-wrap:not([hidden]) { animation: fadeUp .4s ease both; }
+.chart .bar { transform-box: fill-box; }
+.chart .bar.grow-y { transform-origin: center bottom; animation: growY .55s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--i, 0) * 35ms); }
+.chart .bar.grow-y.neg { transform-origin: center top; }
+.chart .bar.grow-x { transform-origin: left center; animation: growX .55s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--i, 0) * 35ms); }
+.chart .bar.grow-x.neg { transform-origin: right center; }
+.chart g:hover .bar { opacity: .8; transition: opacity .12s; }
+table.data tbody tr.in { animation: fadeIn .3s ease both; animation-delay: calc(var(--r, 0) * 12ms); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

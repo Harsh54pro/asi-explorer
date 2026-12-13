@@ -319,7 +319,7 @@ async function initEngine() {
 const fileName = (t, y) => `${t}_${y}.parquet`;
 const cached = new Set();
 const fmtMB = b => (b / 1e6).toFixed(1) + ' MB';
-async function ensureFiles(pairs, report = () => {}) {
+async function ensureFiles(pairs, report = () => {}, progress = () => {}) {
   const todo = pairs.filter(([t, y]) => !cached.has(fileName(t, y)));
   if (!todo.length) return;
   const total = todo.reduce((s, [t, y]) => s + (META.sizes?.[t]?.[y] ?? 0), 0);
@@ -334,6 +334,7 @@ async function ensureFiles(pairs, report = () => {}) {
       if (done) break;
       parts.push(value); n += value.length; got += value.length;
       report(`Downloading the data for this selection: ${fmtMB(got)} of ${fmtMB(total)} (only the first time in this session)…`);
+      progress(total ? got / total : 0);
     }
     const buf = new Uint8Array(n);
     let o = 0;
@@ -686,6 +687,7 @@ function aggWarning() {
 let lastRun = null, dirty = true;
 function changed() {
   $('#summary').innerHTML = summaryHTML();
+  replay($('#summary'), 'flash');
   const pending = S.years.length ? neededFiles().filter(([t, y]) => !cached.has(fileName(t, y))).reduce((a, [t, y]) => a + (META.sizes?.[t]?.[y] ?? 0), 0) : 0;
   if (pending) $('#summary').innerHTML += ` <span class="hint">The first run downloads about ${fmtMB(pending)}.</span>`;
   $('#sql-text').textContent = S.years.length ? buildSQL() : '';
@@ -699,6 +701,31 @@ function changed() {
 }
 function setStatus(msg, err = false) { const el = $('#run-status'); el.textContent = msg; el.classList.toggle('err', err); }
 
+// --------------------------------------------------------------- motion
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function setProgress(frac) {          // determinate bar while downloading
+  const bar = $('#progress'); bar.classList.remove('busy'); bar.hidden = false;
+  $('i', bar).style.width = `${Math.round(Math.min(1, frac) * 100)}%`;
+}
+function setBusy(on) {                // indeterminate bar while a query runs
+  const bar = $('#progress');
+  bar.hidden = !on; bar.classList.toggle('busy', on);
+  if (on) $('i', bar).style.width = '';
+}
+function countUp(el, to, fmt, ms = 700) {   // numbers roll up to their value
+  if (reduceMotion() || !isFinite(to)) { el.textContent = fmt(to); return; }
+  const t0 = performance.now();
+  const step = now => {
+    const p = Math.min(1, (now - t0) / ms), e = 1 - (1 - p) ** 3;
+    el.textContent = fmt(p < 1 ? to * e : to);
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function replay(el, cls) {            // restart a one-shot CSS animation
+  el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls);
+}
+
 // --------------------------------------------------------------- run
 async function runPreview() {
   if (!S.years.length) return;
@@ -707,7 +734,8 @@ async function runPreview() {
   $('#btn-run').disabled = true;
   setStatus('Preparing…');
   try {
-    await ensureFiles(neededFiles(), setStatus);
+    await ensureFiles(neededFiles(), setStatus, setProgress);
+    setBusy(true);
     setStatus('Running the query…');
     const line = S.ds !== 'factory';
     const [k] = await q(`SELECT COUNT(*) AS n, COUNT(DISTINCT f.year_id * 10000000 + f.dsl) AS fac, SUM(f.multiplier) AS est,
@@ -715,13 +743,14 @@ async function runPreview() {
     const outRows = S.mode === 'agg' ? (await q(`SELECT COUNT(*) AS n FROM (${sql})`))[0].n : k.n;
     const prev = await q(`${sql}\nLIMIT 100`);
     lastRun = { sql, k, outRows };
-    const kp = [
-      [fmtInt(outRows), S.mode === 'agg' ? 'rows in your CSV (groups)' : 'rows in your CSV'],
-      [fmtInt(k.fac), 'factory-year records matched'],
-      ...(line ? [[fmtInt(k.n), `${DATASETS[S.ds].grain} matched`]] : [[fmtCompact(k.est), 'estimated factories (weighted)']]),
-      [`${k.yrs} / ${k.sts}`, 'years / states covered'],
+    const kp = [   // [value, formatter, label]
+      [outRows, fmtInt, S.mode === 'agg' ? 'rows in your CSV (groups)' : 'rows in your CSV'],
+      [k.fac, fmtInt, 'factory-year records matched'],
+      ...(line ? [[k.n, fmtInt, `${DATASETS[S.ds].grain} matched`]] : [[k.est, fmtCompact, 'estimated factories (weighted)']]),
+      [null, () => `${k.yrs} / ${k.sts}`, 'years / states covered'],
     ];
-    $('#kpis').innerHTML = kp.map(([v, l]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+    $('#kpis').innerHTML = kp.map(([, , l], i) => `<div class="kpi" style="--i:${i}"><div class="v"></div><div class="l">${l}</div></div>`).join('');
+    $$('#kpis .v').forEach((el, i) => { const [v, f] = kp[i]; v == null ? (el.textContent = f()) : countUp(el, v, n => f(Math.round(n))); });
     renderTable($('#preview'), prev);
     $('#preview-wrap').hidden = false;
     $('#preview-title').textContent = `Preview: first ${Math.min(100, prev.length)} of ${fmtInt(outRows)} rows`;
@@ -732,7 +761,7 @@ async function runPreview() {
     setStatus(`Done in ${((performance.now() - t0) / 1000).toFixed(1)} s.`);
   } catch (e) {
     console.error(e); setStatus('Query failed: ' + e.message, true);
-  } finally { $('#btn-run').disabled = false; }
+  } finally { $('#btn-run').disabled = false; setBusy(false); }
 }
 
 function buildMetricSelect() {
@@ -805,7 +834,7 @@ function hbar(el, rows, label) {
     const y = top + i * rowH, name = String(r.k ?? '–'), short = name.length > 24 ? name.slice(0, 23) + '…' : name;
     s += `<g data-tip="${tip(name, r.v, label)}"><rect class="hit" x="0" y="${y}" width="${W}" height="${rowH}"/>
       <text x="${LW - 6}" y="${y + rowH / 2 + 4}" text-anchor="end">${esc(short)}</text>
-      <path class="bar" d="${barPathH(x(0), x(r.v), y + (rowH - barH) / 2, barH, 4)}"/></g>`;
+      <path class="bar grow-x${r.v < 0 ? ' neg' : ''}" style="--i:${i}" d="${barPathH(x(0), x(r.v), y + (rowH - barH) / 2, barH, 4)}"/></g>`;
   });
   el.innerHTML = s + '</svg>';
 }
@@ -822,7 +851,7 @@ function vbar(el, rows, label) {
   rows.forEach((r, i) => {
     const cx = L + band * i + band / 2;
     s += `<g data-tip="${tip(r.k, r.v, label)}"><rect class="hit" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/>
-      <path class="bar" d="${barPathV(cx - bw / 2, bw, y(0), y(r.v), 4)}"/>
+      <path class="bar grow-y${r.v < 0 ? ' neg' : ''}" style="--i:${i}" d="${barPathV(cx - bw / 2, bw, y(0), y(r.v), 4)}"/>
       <text x="${cx}" y="${H - 6}" text-anchor="middle">${esc(String(r.k).replace(/^20/, '’').replace('-', '–'))}</text></g>`;
   });
   el.innerHTML = s + '</svg>';
@@ -840,7 +869,7 @@ function renderTable(el, rows, tips = true) {
   if (!rows.length) { el.innerHTML = '<tr><td>No rows match this selection.</td></tr>'; return; }
   const cols = Object.keys(rows[0]);
   el.innerHTML = `<thead><tr>${cols.map(c => `<th ${tips ? `data-tip="${esc(colTip(c))}"` : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>`
-    + rows.map(r => `<tr>${cols.map(c => { const [t, cls] = fmtCell(r[c]); return `<td class="${cls}" title="${esc(t)}">${esc(t)}</td>`; }).join('')}</tr>`).join('') + '</tbody>';
+    + rows.map((r, ri) => `<tr${ri < 30 ? ` class="in" style="--r:${ri}"` : ''}>${cols.map(c => { const [t, cls] = fmtCell(r[c]); return `<td class="${cls}" title="${esc(t)}">${esc(t)}</td>`; }).join('')}</tr>`).join('') + '</tbody>';
 }
 
 // --------------------------------------------------------------- downloads
@@ -866,13 +895,14 @@ async function downloadCSV() {
   const sql = buildSQL();
   $('#btn-csv').disabled = true;
   try {
-    await ensureFiles(neededFiles(), setStatus);
+    await ensureFiles(neededFiles(), setStatus, setProgress);
+    setBusy(true);
     let n = lastRun?.sql === sql ? lastRun.outRows : null;
     if (n == null) { setStatus('Counting rows…'); n = (await q(`SELECT COUNT(*) AS n FROM (${sql})`))[0].n; }
     if (n > 1_500_000 && !confirm(`This CSV will have ${fmtInt(n)} rows and may be several hundred MB. Your browser must hold it in memory. Continue?`)) { setStatus(''); return; }
     await exportCSV(sql, fileStem() + '.csv', setStatus);
   } catch (e) { console.error(e); setStatus('Export failed: ' + e.message, true); }
-  finally { $('#btn-csv').disabled = false; }
+  finally { $('#btn-csv').disabled = false; setBusy(false); }
 }
 function downloadCodebook() {
   const sql = buildSQL();
@@ -1052,7 +1082,7 @@ function buildDictionary() {
 // --------------------------------------------------------------- tabs & tooltip
 function showTab(name) {
   $$('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === name));
-  $$('.tab-panel').forEach(p => (p.hidden = p.id !== `tab-${name}`));
+  $$('.tab-panel').forEach(p => { p.hidden = p.id !== `tab-${name}`; if (!p.hidden) replay(p, 'enter'); });
 }
 $$('.tabs button').forEach(b => (b.onclick = () => showTab(b.dataset.tab)));
 const tt = $('#tooltip');

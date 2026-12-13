@@ -28,6 +28,7 @@ Everything runs in the browser, so no server or install is needed.
 | `export_web_data.py` | Exports the database to Parquet files in `docs/data/` for the web explorer |
 | `docs/` | The web explorer (GitHub Pages site): `index.html`, `app.js`, `style.css`, `data/` |
 | `serve_local.py` | Serves `docs/` on http://localhost:8000 to preview the explorer locally |
+| `ROADMAP.md` | Planned features for economics users (ratios, deflators, India map, Stata export, …) |
 
 The 1.6 GB `asi_relational.db` is **not** in the repository: GitHub rejects files over 100 MB.
 Rebuild it with `build_database.py`.
