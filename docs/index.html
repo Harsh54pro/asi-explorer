@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ASI Explorer: Annual Survey of Industries, India 2015-16 to 2023-24</title>
 <meta name="description" content="Query nine years of Annual Survey of Industries unit-level data in the browser and download CSV.">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <header class="top">
@@ -124,10 +124,21 @@
           <h3>What's in your selection</h3>
           <label>Measure <select id="chart-metric"></select></label>
         </div>
+        <p class="hint" id="chart-note"></p>
         <div class="charts">
-          <figure><figcaption id="cap-year">By survey year</figcaption><div id="chart-year" class="chart"></div></figure>
-          <figure><figcaption id="cap-state">Top 10 states</figcaption><div id="chart-state" class="chart"></div></figure>
-          <figure><figcaption id="cap-nic">Top 10 industries (NIC division)</figcaption><div id="chart-nic" class="chart"></div></figure>
+          <figure class="wide">
+            <div class="fig-head"><figcaption id="cap-trend">By survey year</figcaption>
+              <div class="mini-seg" id="trend-mode" role="group" aria-label="Trend view">
+                <button data-m="level" class="on" data-tip="Values for each year">Level</button>
+                <button data-m="growth" data-tip="Percentage change from the previous selected year">Growth %</button>
+                <button data-m="index" data-tip="Each year relative to the first selected year (= 100)">Index</button>
+              </div></div>
+            <div id="chart-trend" class="chart"></div><div id="data-trend"></div>
+          </figure>
+          <figure><figcaption id="cap-state">Top 10 states</figcaption><div id="chart-state" class="chart"></div><div id="data-state"></div></figure>
+          <figure><figcaption id="cap-mix">Industry mix</figcaption><div id="chart-mix" class="chart"></div><div id="data-mix"></div></figure>
+          <figure><figcaption id="cap-sector">Rural vs urban</figcaption><div id="chart-sector" class="chart"></div><div id="data-sector"></div></figure>
+          <figure><figcaption id="cap-size">By factory size</figcaption><div id="chart-size" class="chart"></div><div id="data-size"></div></figure>
         </div>
       </div>
 
@@ -228,6 +239,6 @@
 </main>
 
 <div id="tooltip" class="tooltip" hidden></div>
-<script type="module" src="app.js?v=5"></script>
+<script type="module" src="app.js?v=10"></script>
 </body>
 </html>

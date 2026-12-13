@@ -1,5 +1,6 @@
 // ASI Explorer: query builder over Parquet files with DuckDB-WASM.
 import * as duckdb from 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/+esm';
+import { fmtInt, fmtCompact, trendChart, rankBars, segmentBar, stackedShare, columns, dataTable } from './charts.js?v=8';
 
 const DATA = new URL('data/', location.href).href;
 const $ = (s, r = document) => r.querySelector(s);
@@ -262,15 +263,6 @@ const groupableFor = ds => {
 
 // --------------------------------------------------------------- formatting
 const toNum = v => (typeof v === 'bigint' ? Number(v) : v);
-const fmtInt = n => n == null ? '–' : Number(n).toLocaleString('en-IN', { maximumFractionDigits: 0 });
-function fmtCompact(n) {
-  if (n == null || isNaN(n)) return '–';
-  const a = Math.abs(n), s = n < 0 ? '−' : '';
-  if (a >= 1e7) return s + (a / 1e7).toLocaleString('en-IN', { maximumFractionDigits: a >= 1e9 ? 0 : 1 }) + ' Cr';
-  if (a >= 1e5) return s + (a / 1e5).toLocaleString('en-IN', { maximumFractionDigits: 1 }) + ' L';
-  if (a >= 1e3) return s + (a / 1e3).toLocaleString('en-IN', { maximumFractionDigits: 1 }) + 'k';
-  return s + a.toLocaleString('en-IN', { maximumFractionDigits: 1 });
-}
 function fmtCell(v) {
   v = toNum(v);
   if (v == null) return ['null', 'null'];
@@ -526,6 +518,7 @@ function buildBuilderUI() {
   $('#btn-copy-sql').onclick = async () => { await navigator.clipboard.writeText(buildSQL()); flash($('#btn-copy-sql'), 'Copied'); };
   $('#btn-open-sql').onclick = () => { $('#sql-editor').value = buildSQL(); showTab('sql'); };
   $('#chart-metric').onchange = () => lastRun && drawCharts();
+  $('#trend-mode').onclick = e => { const b = e.target.closest('button'); if (!b) return; trendMode = b.dataset.m; renderCharts(); };
 }
 function flash(btn, text) { const t = btn.textContent; btn.textContent = text; setTimeout(() => (btn.textContent = t), 1500); }
 const measurable = ds => allCols(ds).filter(c => c.type === 'num' && c.name !== 'multiplier');
@@ -768,9 +761,11 @@ function buildMetricSelect() {
   const sel = $('#chart-metric'), prev = sel.value;
   const opts = [['n', S.ds === 'factory' ? 'Factory records (count)' : 'Rows (count)']];
   if (S.ds === 'factory') opts.push(['est', 'Estimated factories (weighted)']);
-  for (const c of measurable(S.ds)) opts.push([`w:${c.name}`, `${c.label}, weighted sum`]);
+  for (const c of measurable(S.ds)) opts.push([`w:${c.name}`, `${c.label} (weighted total)`]);
   sel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('');
-  sel.value = opts.some(o => o[0] === prev) ? prev : 'n';
+  const def = S.ds === 'factory' ? 'est' : `w:${DATASETS[S.ds].defMeasures[0]}`;
+  sel.value = opts.some(o => o[0] === prev) && sel.dataset.ds === S.ds ? prev : def;
+  sel.dataset.ds = S.ds;
 }
 function metricExpr(m) {
   if (m === 'n') return 'COUNT(*)';
@@ -779,83 +774,102 @@ function metricExpr(m) {
   return `SUM(f.multiplier * ${c.src}.${c.name})`;
 }
 
+const SIZE_CLASSES = ['0–9', '10–49', '50–99', '100–199', '200–499', '500+', 'Not reported'];
+const SIZE_SQL = `CASE WHEN f.persons_engaged IS NULL THEN 'Not reported'
+  WHEN f.persons_engaged < 10 THEN '0–9' WHEN f.persons_engaged < 50 THEN '10–49'
+  WHEN f.persons_engaged < 100 THEN '50–99' WHEN f.persons_engaged < 200 THEN '100–199'
+  WHEN f.persons_engaged < 500 THEN '200–499' ELSE '500+' END`;
+let chartData = null, trendMode = 'level';
+
 async function drawCharts() {
-  const { from, where } = baseParts();
+  const { from } = baseParts();
+  let { where } = baseParts();
+  // Line-item blocks hold component rows and subtotal rows. With no category chosen, chart the
+  // components only: they add up to the total, and nothing is counted twice.
+  const d = DATASETS[S.ds];
+  let catNote = '';
+  if (d.cat) {
+    const totals = META.dims[d.catDim].filter(r => r[2]).map(r => r[0]);
+    if (!S.cats.length && totals.length) {
+      where += `\n  AND t.${d.cat} NOT IN (${totals.join(', ')})`;
+      catNote = ` Subtotal rows (${totals.join(', ')}) are left out so nothing is counted twice.`;
+    } else if (S.cats.length > 1 && S.cats.some(c => totals.includes(c)))
+      catNote = ' Warning: your selection includes subtotal rows together with other rows, so these totals count some values twice.';
+  }
   const m = $('#chart-metric').value, ex = metricExpr(m);
-  const mLabel = $('#chart-metric').selectedOptions[0].textContent;
   // one query at a time: queries on a DuckDB-WASM connection run serially anyway
   const byYear = await q(`SELECT y.fiscal_year AS k, ${ex} AS v FROM ${from} JOIN dim_year y ON y.year_id = f.year_id ${where} GROUP BY 1 ORDER BY 1`);
-  const byState = await q(`SELECT s.state_name AS k, ${ex} AS v FROM ${from} JOIN dim_state s ON s.state_code = f.state_code ${where} GROUP BY 1 ORDER BY 2 DESC NULLS LAST LIMIT 10`);
-  const byNic = await q(`SELECT f.division_code || ' ' || replace(d.division_desc, 'Manufacture of ', '') AS k, ${ex} AS v FROM ${from} JOIN dim_nic_division d ON d.division_code = f.division_code ${where} GROUP BY 1 ORDER BY 2 DESC NULLS LAST LIMIT 10`);
-  const isMoney = m.startsWith('w:') && /Rs\./.test(colSpec(S.ds, m.slice(2)).desc);
-  const unit = isMoney ? ' (Rs.)' : '';
-  $('#cap-year').textContent = `${mLabel}${unit}, by survey year`;
-  $('#cap-state').textContent = `Top 10 states by ${mLabel.toLowerCase()}`;
-  $('#cap-nic').textContent = `Top 10 industries (NIC division) by ${mLabel.toLowerCase()}`;
-  vbar($('#chart-year'), byYear, mLabel);
-  hbar($('#chart-state'), byState, mLabel);
-  hbar($('#chart-nic'), byNic, mLabel);
+  // cross-section charts use one year: adding stocks such as employment or capital across years is meaningless
+  const lastY = Math.max(...S.years), wl = `${where}\n  AND f.year_id = ${lastY}`;
+  const byState = await q(`SELECT s.state_name AS k, ${ex} AS v FROM ${from} JOIN dim_state s ON s.state_code = f.state_code ${wl} GROUP BY 1 ORDER BY 2 DESC NULLS LAST`);
+  const byNic = await q(`SELECT f.division_code AS code, replace(d.division_desc, 'Manufacture of ', '') AS k, ${ex} AS v
+    FROM ${from} JOIN dim_nic_division d ON d.division_code = f.division_code ${wl} GROUP BY 1, 2 ORDER BY 3 DESC NULLS LAST`);
+  const bySector = await q(`SELECT y.fiscal_year AS k, sc.sector_name AS s, ${ex} AS v FROM ${from}
+    JOIN dim_year y ON y.year_id = f.year_id JOIN dim_sector sc ON sc.sector_code = f.sector_code ${where} GROUP BY 1, 2 ORDER BY 1`);
+  const bySize = await q(`SELECT ${SIZE_SQL} AS k, ${ex} AS v FROM ${from} ${wl} GROUP BY 1`);
+  const lastFy = META.dims.year?.find(r => r[0] === lastY)?.[1] ?? byYear[byYear.length - 1]?.k ?? lastY;
+  chartData = { lastFy, catNote, m, byYear, byState, byNic, bySector, bySize: SIZE_CLASSES.map(k => bySize.find(r => r.k === k)).filter(Boolean) };
+  renderCharts();
   $('#charts-wrap').hidden = false;
 }
 
-// --------------------------------------------------------------- charts (hand-drawn SVG)
-function niceTicks(min, max, n = 4) {
-  if (max === min) max = min + 1;
-  const step0 = (max - min) / n, mag = 10 ** Math.floor(Math.log10(step0));
-  const step = [1, 2, 2.5, 5, 10].map(s => s * mag).find(s => s >= step0);
-  const ticks = [];
-  const end = Math.ceil(max / step - 1e-9) * step;
-  for (let t = Math.floor(min / step + 1e-9) * step; t <= end + step * 1e-9; t += step) ticks.push(+t.toFixed(10));
-  return ticks;
+function renderCharts() {
+  if (!chartData) return;
+  const { lastFy, catNote, m, byYear, byState, byNic, bySector, bySize } = chartData;
+  const label = $('#chart-metric').selectedOptions[0]?.textContent.replace(/ \(weighted total\)$/, '') ?? '';
+  const spec = m.startsWith('w:') ? colSpec(S.ds, m.slice(2)) : null;
+  const money = spec && /Rs\./.test(spec.desc);
+  $('#chart-note').textContent = m === 'n'
+    ? 'Counts of survey records (unweighted). Choose a weighted measure for all-India estimates.'
+    : money ? 'Weighted all-India estimates in current rupees (not adjusted for inflation). L Cr = lakh crore, Cr = crore, L = lakh.'
+    : 'Weighted all-India estimates. L = lakh, k = thousand.';
+  $('#chart-note').textContent += catNote;
+  const L = label.replace(/^([A-Z])(?![A-Z&])/, c => c.toLowerCase());
+
+  // 1. trend
+  const modeTxt = { level: '', growth: ': year-on-year growth', index: `: index, ${byYear[0]?.k ?? 'first year'} = 100` }[trendMode];
+  $('#cap-trend').textContent = `${label} by survey year${modeTxt}`;
+  $$('#trend-mode button').forEach(b => b.classList.toggle('on', b.dataset.m === trendMode));
+  trendChart($('#chart-trend'), byYear, { mode: trendMode, label });
+  dataTable($('#data-trend'), ['Year', label, 'Change'], byYear.map((r, i) => [r.k, fmtInt(r.v),
+    i && byYear[i - 1].v ? `${((r.v / byYear[i - 1].v - 1) * 100).toFixed(1)}%` : '']));
+
+  // 2. states
+  const stTotal = byState.reduce((a, r) => a + (r.v || 0), 0);
+  $('#cap-state').textContent = `Top 10 states, ${lastFy}: ${L}`;
+  rankBars($('#chart-state'), byState, { label, total: stTotal > 0 && byState.every(r => (r.v ?? 0) >= 0) ? stTotal : null });
+  dataTable($('#data-state'), ['State', label], byState.map(r => [r.k, fmtInt(r.v)]));
+
+  // 3. industry mix: one whole split into the top 5 divisions + Other
+  const nicPos = byNic.every(r => (r.v ?? 0) >= 0);
+  if (nicPos && byNic.length) {
+    const top = byNic.slice(0, 5).map(r => ({ k: `${r.code} ${r.k}`, v: r.v || 0 }));
+    const rest = byNic.slice(5).reduce((a, r) => a + (r.v || 0), 0);
+    if (rest > 0) top.push({ k: `Other (${byNic.length - 5} divisions)`, v: rest, other: true });
+    $('#cap-mix').textContent = `Industry mix, ${lastFy}: share of ${L} by NIC division`;
+    segmentBar($('#chart-mix'), top, { label });
+  } else {
+    $('#cap-mix').textContent = `Top 10 industries (NIC division), ${lastFy}: ${L}`;
+    rankBars($('#chart-mix'), byNic.map(r => ({ k: `${r.code} ${r.k}`, v: r.v })), { label });
+  }
+  dataTable($('#data-mix'), ['NIC division', label], byNic.map(r => [`${r.code} ${r.k}`, fmtInt(r.v)]));
+
+  // 4. rural / urban share over time
+  const series = ['Rural', 'Urban'];
+  const years = [...new Set(bySector.map(r => r.k))];
+  const secRows = years.map(k => ({ k, parts: Object.fromEntries(series.map(n => [n, bySector.find(r => r.k === k && r.s === n)?.v ?? 0])) }));
+  $('#cap-sector').textContent = `Rural vs urban: share of ${L}`;
+  if (bySector.some(r => (r.v ?? 0) < 0)) $('#chart-sector').innerHTML = '<p class="hint chart-empty">Shares are not shown because some values are negative.</p>';
+  else stackedShare($('#chart-sector'), secRows, series, { label });
+  dataTable($('#data-sector'), ['Year', ...series], secRows.map(r => [r.k, ...series.map(n => fmtInt(r.parts[n]))]));
+
+  // 5. size distribution
+  $('#cap-size').textContent = `By factory size (persons engaged), ${lastFy}: ${L}`;
+  columns($('#chart-size'), bySize, { label });
+  dataTable($('#data-size'), ['Persons engaged', label], bySize.map(r => [r.k, fmtInt(r.v)]));
 }
-function barPathH(x0, x1, y, h, r) {   // rounded at the value end only
-  const w = Math.abs(x1 - x0); r = Math.min(r, w, h / 2);
-  if (w < 0.5) return '';
-  if (x1 >= x0) return `M${x0},${y}H${x1 - r}A${r},${r} 0 0 1 ${x1},${y + r}V${y + h - r}A${r},${r} 0 0 1 ${x1 - r},${y + h}H${x0}Z`;
-  return `M${x0},${y}H${x1 + r}A${r},${r} 0 0 0 ${x1},${y + r}V${y + h - r}A${r},${r} 0 0 0 ${x1 + r},${y + h}H${x0}Z`;
-}
-function barPathV(x, w, y0, y1, r) {
-  const h = Math.abs(y1 - y0); r = Math.min(r, h, w / 2);
-  if (h < 0.5) return '';
-  if (y1 <= y0) return `M${x},${y0}V${y1 + r}A${r},${r} 0 0 1 ${x + r},${y1}H${x + w - r}A${r},${r} 0 0 1 ${x + w},${y1 + r}V${y0}Z`;
-  return `M${x},${y0}V${y1 - r}A${r},${r} 0 0 0 ${x + r},${y1}H${x + w - r}A${r},${r} 0 0 0 ${x + w},${y1 - r}V${y0}Z`;
-}
-const tip = (k, v, label) => esc(`<b>${esc(k)}</b>${esc(label)}: ${fmtInt(v)}`);
-function hbar(el, rows, label) {
-  rows = rows.filter(r => r.v != null);
-  if (!rows.length) { el.innerHTML = '<p class="hint">No data for this selection.</p>'; return; }
-  const W = 380, LW = 150, RW = 12, rowH = 22, barH = 14, top = 4, H = top + rows.length * rowH + 20;
-  const vals = rows.map(r => r.v), ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals), 3);
-  const lo = ticks[0], hi = ticks[ticks.length - 1];
-  const x = v => LW + (v - lo) / (hi - lo) * (W - LW - RW);
-  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">`;
-  for (const t of ticks) s += `<line class="grid" x1="${x(t)}" x2="${x(t)}" y1="${top}" y2="${H - 18}"/><text x="${x(t)}" y="${H - 5}" text-anchor="middle">${fmtCompact(t)}</text>`;
-  rows.forEach((r, i) => {
-    const y = top + i * rowH, name = String(r.k ?? '–'), short = name.length > 24 ? name.slice(0, 23) + '…' : name;
-    s += `<g data-tip="${tip(name, r.v, label)}"><rect class="hit" x="0" y="${y}" width="${W}" height="${rowH}"/>
-      <text x="${LW - 6}" y="${y + rowH / 2 + 4}" text-anchor="end">${esc(short)}</text>
-      <path class="bar grow-x${r.v < 0 ? ' neg' : ''}" style="--i:${i}" d="${barPathH(x(0), x(r.v), y + (rowH - barH) / 2, barH, 4)}"/></g>`;
-  });
-  el.innerHTML = s + '</svg>';
-}
-function vbar(el, rows, label) {
-  rows = rows.filter(r => r.v != null);
-  if (!rows.length) { el.innerHTML = '<p class="hint">No data for this selection.</p>'; return; }
-  const W = 380, H = 220, L = 44, B = 22, T = 8;
-  const vals = rows.map(r => r.v), ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals), 4);
-  const lo = ticks[0], hi = ticks[ticks.length - 1];
-  const y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
-  const band = (W - L) / rows.length, bw = Math.min(28, band - 4);
-  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">`;
-  for (const t of ticks) s += `<line class="grid" x1="${L}" x2="${W}" y1="${y(t)}" y2="${y(t)}"/><text x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${fmtCompact(t)}</text>`;
-  rows.forEach((r, i) => {
-    const cx = L + band * i + band / 2;
-    s += `<g data-tip="${tip(r.k, r.v, label)}"><rect class="hit" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/>
-      <path class="bar grow-y${r.v < 0 ? ' neg' : ''}" style="--i:${i}" d="${barPathV(cx - bw / 2, bw, y(0), y(r.v), 4)}"/>
-      <text x="${cx}" y="${H - 6}" text-anchor="middle">${esc(String(r.k).replace(/^20/, '’').replace('-', '–'))}</text></g>`;
-  });
-  el.innerHTML = s + '</svg>';
-}
+let resizeT;
+addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(renderCharts, 150); });
 
 // --------------------------------------------------------------- tables
 function colTip(name) {
