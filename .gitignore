@@ -3,3 +3,6 @@
 *.db-journal
 __pycache__/
 .claude/
+
+# personal notes, kept locally only
+STUDY_GUIDE.md
